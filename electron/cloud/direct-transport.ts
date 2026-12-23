@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { request } from "node:http";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { performance } from "node:perf_hooks";
 
 export interface DirectTransport {
   activate(account: string, device: string): void;
@@ -15,8 +14,11 @@ export interface DirectTransport {
 type Options = {executable:string};
 type NetworkRequest=import("./http-cloud-client.js").HttpCloudClient["networkRequest"];
 type Status={mode:"https"|"relay"|"direct";latency:number|null;phase:"idle"|"starting"|"retry"|"ready";next:number;checked:number};
+type Sample={mode:Status["mode"];latency:number|null;next:number;checked:number};
 type Session={account:string;device:string;bindingId?:string;child?:ChildProcessWithoutNullStreams;timer?:NodeJS.Timeout;
-  pipe:string;secret:string;confirmed:boolean;until:number; failures:number};
+  pipe:string;secret:string;confirmed:boolean;until:number;failures:number;sample?:Sample;fallbackSince?:number;active:number;bindingRejected?:boolean};
+const routeLifetime = 16_000;
+const renewAfter = 180_000;
 
 export function eligible(path: string, init: RequestInit): boolean {
   return (path === "/v1/models" && (init.method ?? "GET") === "GET" && init.body == null)
@@ -25,7 +27,7 @@ export function eligible(path: string, init: RequestInit): boolean {
 }
 
 // One call owns a single request. A transport error never resubmits its body.
-export function pipeRequest(socketPath: string, secret: string, path: string, init: RequestInit): Promise<Response> {
+export function pipeRequest(socketPath: string, secret: string, path: string, init: RequestInit, closed?:()=>void): Promise<Response> {
   return new Promise((resolve,reject) => {
     if (!eligible(path,init) && !(path==="/api/v1/network/confirm" && init.method==="POST")) throw new Error("Unsupported bridge operation");
     const headers = new Headers(init.headers);
@@ -50,6 +52,7 @@ export function pipeRequest(socketPath: string, secret: string, path: string, in
       } catch(error) { res.destroy(); reject(error); }
     });
     req.on("error",reject);
+    if(closed)req.once("close",closed);
     req.end(body);
   });
 }
@@ -63,7 +66,7 @@ export class DirectBridge implements DirectTransport {
   configure(send:NetworkRequest){this.send=send}
   static idle():Status{return {mode:"https",latency:null,phase:"idle",next:0,checked:0}}
   status():Status{
-    if(this.route.mode!=="https" && (!this.current || this.current.until<=performance.now()))
+    if(this.route.mode!=="https" && (!this.current || this.current.until<=Date.now()))
       return {...DirectBridge.idle(),phase:"retry"};
     return {...this.route};
   }
@@ -71,7 +74,7 @@ export class DirectBridge implements DirectTransport {
     if(!this.send||!account||!device)return;
     if(this.current?.account===account&&this.current.device===device)return;
     this.stop();
-    const s:Session={account,device,pipe:"",secret:"",confirmed:false,until:0,failures:0};
+    const s:Session={account,device,pipe:"",secret:"",confirmed:false,until:0,failures:0,active:0};
     this.current=s;
     void this.start(s).catch(()=>this.retry(s));
   }
@@ -99,7 +102,14 @@ export class DirectBridge implements DirectTransport {
     const fail=()=>this.retry(s);
     child.once("error",fail);child.once("exit",fail);child.stdin.on("error",fail);
     child.stderr.resume();
-    const watch=()=>{clearTimeout(s.timer);s.timer=setTimeout(fail,60000);s.timer.unref()};
+    const watch=()=>{
+      clearTimeout(s.timer);
+      s.timer=setTimeout(()=>{
+        if(s.active===0)fail();
+        else watch();
+      },60_000);
+      s.timer.unref();
+    };
     watch();
     let pending=false;
     createInterface({input:child.stdout}).on("line",line=>{
@@ -107,25 +117,49 @@ export class DirectBridge implements DirectTransport {
       if(!pending && /^node \d+$/.test(line)){
         pending=true;
         void this.send!(account,device,"confirm",{bindingId:s.bindingId,challenge:grant.challenge},
-          (path,init)=>pipeRequest(s.pipe,s.secret,path,init)).then(()=>{s.confirmed=true},fail);
+          (path,init)=>pipeRequest(s.pipe,s.secret,path,init)).then(()=>{
+          if(this.current!==s)return;
+          s.confirmed=true;
+          this.updateRoute(s);
+        },fail);
       }
       const m=/^route (direct|relay|fallback) (\d+) (\d+)$/.exec(line);
-      if(!m||!s.confirmed)return;
+      if(!m)return;
       watch();
       const mode=m[1]==="direct"?"direct":m[1]==="relay"?"relay":"https";
-      s.until=mode==="https"?0:performance.now()+16000;
-      if(s.until)s.failures=0;
-      this.route={mode,latency:s.until?Number(m[2]):null,phase:s.until?"ready":"retry",
-        next:Number(m[3]),checked:s.until?Date.now():0};
+      s.sample={mode,latency:mode==="https"?null:Number(m[2]),next:Number(m[3]),checked:Date.now()};
+      this.updateRoute(s);
     });
     child.stdin.write(JSON.stringify({nonce,secret:s.secret,account,device,key:grant.key})+"\n");
     grant.key="";
+  }
+  private updateRoute(s:Session){
+    const sample=s.sample;
+    if(!s.confirmed||!sample)return;
+    if(s.bindingRejected){
+      if(s.active===0)this.retry(s);
+      return;
+    }
+    if(sample.mode!=="https" && sample.checked+routeLifetime>Date.now()){
+      s.until=sample.checked+routeLifetime;
+      s.failures=0;
+      s.fallbackSince=undefined;
+      this.route={...sample,phase:"ready"};
+      return;
+    }
+    s.until=0;
+    s.fallbackSince??=sample.checked;
+    if(Date.now()-s.fallbackSince>=renewAfter && s.active===0){
+      this.retry(s);
+      return;
+    }
+    this.route={...DirectBridge.idle(),phase:"retry",next:sample.next};
   }
   private retry(s:Session){
     if(this.current!==s)return;
     this.stop();
     const delay=Math.min(120000,30000*2**s.failures);
-    const next:Session={account:s.account,device:s.device,pipe:"",secret:"",confirmed:false,until:0,failures:s.failures+1,bindingId:s.bindingId};
+    const next:Session={account:s.account,device:s.device,pipe:"",secret:"",confirmed:false,until:0,failures:s.failures+1,bindingId:s.bindingId,active:0};
     this.current=next;
     this.route={...DirectBridge.idle(),phase:"retry",next:Date.now()+delay};
     next.timer=setTimeout(()=>void this.start(next).catch(()=>this.retry(next)),delay);
@@ -150,11 +184,21 @@ export class DirectBridge implements DirectTransport {
   }
   select(account:string|null,path:string,init:RequestInit){
     const s=this.current;
-    if(!s||s.account!==account||!eligible(path,init)||!s.confirmed||s.until<=performance.now()
+    if(!s||s.account!==account||!eligible(path,init)||!s.confirmed||s.until<=Date.now()||init.signal?.aborted
       ||new Headers(init.headers).get("x-device-id")!==s.device)return;
-    return pipeRequest(s.pipe,s.secret,path,init).then(res=>{
+    s.active++;
+    return pipeRequest(s.pipe,s.secret,path,init,()=>{
+      s.active--;
+      if(s.bindingRejected && s.active===0)this.retry(s);
+    }).then(res=>{
+      if(this.current===s && res.status===403 && (res.headers.get("x-bridge-network-status")==="binding-rejected" || res.headers.get("content-length")==="0")){
+        s.bindingRejected=true;
+        s.until=0;
+        this.route={...DirectBridge.idle(),phase:"retry"};
+        if(s.active===0)this.retry(s);
+      }
       if(res.status>=500)s.until=0;
       return res;
-    },err=>{s.until=0;throw err});
+    },err=>{if(!init.signal?.aborted)s.until=0;throw err});
   }
 }

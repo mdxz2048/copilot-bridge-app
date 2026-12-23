@@ -26,9 +26,12 @@ import (
 
 type settings struct{ Nonce, Secret, Account, Device, Key string }
 
+var configureAcceptance = func(context.Context) {}
+
 func serve() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	configureAcceptance(ctx)
 	in := bufio.NewReaderSize(os.Stdin, 8192)
 	line, err := in.ReadSlice('\n')
 	if err != nil {

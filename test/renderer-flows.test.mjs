@@ -59,9 +59,11 @@ async function mountApp({
   initialModels = [{ id: "test-model", supportsReasoningEffort: false }],
   savedLogins = [],
   delaySavedLogin = false,
+  networkStatus,
 } = {}) {
   const dom = new JSDOM("<div id='app'></div>", {
     url: "http://localhost/",
+    pretendToBeVisual: Boolean(networkStatus),
   });
   const previous = {
     window: globalThis.window,
@@ -128,6 +130,7 @@ async function mountApp({
   let failNextSave = failSave;
   let failNextSwitch = failSwitch;
   dom.window.copilotBridge = {
+    networkStatus,
     composeSupportMail:async()=>{events.push('composeSupportMail');},
     getProfileStatus: async () => ({
       activeProfile,
@@ -306,6 +309,25 @@ async function mountApp({
     },
   };
 }
+
+test("title bar shows relay latency and retry time, and Escape restores focus", async () => {
+  const app = await mountApp({ networkStatus: async () => ({ mode: "relay", latency: 279,
+    phase: "ready", checked: Date.now(), next: Date.now() + 20_000 }) });
+  try {
+    const chip = app.document.querySelector(".link-chip");
+    assert.equal(chip.getAttribute("aria-label"), "查看模型链路，中继，279 ms");
+    await app.clickSelector(".link-chip");
+    const panel = app.document.getElementById("route-details");
+    assert.ok(panel);
+    assert.match(panel.textContent, /GCP 中继/);
+    assert.match(panel.textContent, /\d+ 秒后重试/);
+    await app.key("Escape");
+    assert.equal(app.document.getElementById("route-details"), null);
+    assert.equal(app.document.activeElement, chip);
+  } finally {
+    await app.dispose();
+  }
+});
 
 test('Store completion stays visible until Done and never changes Cloud mode',async()=>{
  const app=await mountApp({chatGptState:'NOT_INSTALLED'});

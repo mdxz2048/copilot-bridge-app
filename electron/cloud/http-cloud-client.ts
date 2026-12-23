@@ -153,8 +153,10 @@ export class HttpCloudClient implements CloudClient {
     this.direct?.activate(verified.user.id, device.deviceId);
   }
   async login(request: LoginRequest): Promise<LoginResponse> {
-    this.direct?.stop();
     const epoch=++this.identityEpoch;
+    if(this.direct?.revoke)await this.direct.revoke();
+    else this.direct?.stop();
+    if(epoch!==this.identityEpoch)throw new CloudError("UNAUTHORIZED","登录状态已变化，请重新登录。");
     this.cachedUserId=null;
     const key = await this.deviceKeys.get();
     const body = LoginRequestSchema.parse({
@@ -236,6 +238,12 @@ export class HttpCloudClient implements CloudClient {
 
   async networkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke",data:object,
     send?:(path:string,init:RequestInit)=>Promise<Response>) {
+    const submit=()=>this.sendNetworkRequest(account,device,op,data,send);
+    return op==="revoke" ? submit() : withSingleTokenRefreshRetry(submit,()=>this.refresh());
+  }
+
+  private async sendNetworkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke",data:object,
+    send?:(path:string,init:RequestInit)=>Promise<Response>) {
     const path="/api/v1/network/"+op;
     const body=JSON.stringify(data);
     const identity=await this.devices.get();
@@ -250,14 +258,19 @@ export class HttpCloudClient implements CloudClient {
     key.sign("POST",this.baseUrl+path,token,body).forEach((v,k)=>headers.set(k,v));
     const init:RequestInit={body,headers,method:"POST",redirect:"error",signal:AbortSignal.timeout(op==="revoke"?2500:25000)};
     const res=await (send?send(path,init):this.fetch(this.baseUrl+path,init));
-    if(!res.ok){await res.body?.cancel();throw Error("Network "+op+" "+res.status);}
+    if(!res.ok){
+      await res.body?.cancel();
+      if(res.status===401)throw new CloudError("TOKEN_EXPIRED","Network session expired.",{httpStatus:401});
+      throw Error("Network "+op+" "+res.status);
+    }
     return op==="enroll"?await res.json():null;
   }
 
   async logout(): Promise<void> {
+    const epoch=++this.identityEpoch;
     await this.direct?.revoke?.();
+    if(epoch!==this.identityEpoch)return;
     this.direct?.stop();
-    this.identityEpoch++;
     this.cachedUserId=null;
     try {
       if (!(await this.tokens.readRefreshToken())) {

@@ -45,7 +45,7 @@ export function LinkStatus(){
   const desc=info.mode==="direct"?"模型请求可直接到达家庭网关。":info.mode==="relay"?"通过 GCP 加密中继，后台继续尝试直连。":
     info.phase==="idle"?"模型请求使用网站入口。":info.phase==="starting"?"正在连接家庭网关，当前可用 HTTPS。":"网关暂未就绪，当前使用 HTTPS。";
   return <>
-    <button type="button" className={"link-chip route-"+info.mode} ref={anchor} aria-expanded={open} aria-controls={open?"route-details":undefined} aria-label={"查看模型链路，"+names[info.mode]+ms} onClick={()=>setOpen(!open)}>
+    <button type="button" className={"link-chip route-"+info.mode} ref={anchor} aria-expanded={open} aria-controls={open?"route-details":undefined} aria-label={"查看模型链路，"+names[info.mode]+(ms?"，"+ms:"")} onClick={()=>setOpen(!open)}>
       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13v-2m4 2V8m4 5V5m4 8V2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none"/></svg>
       {names[info.mode]}{ms&&<span>{ms}</span>}
     </button>

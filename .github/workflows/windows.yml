@@ -23,6 +23,19 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
+      - name: Setup Go for the Windows helper
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/bridge-net/go.mod
+          cache-dependency-path: tools/bridge-net/go.sum
+
+      - name: Test the Windows helper
+        working-directory: tools/bridge-net
+        env:
+          BRIDGE_TEST_DESKTOP: '1'
+          CGO_ENABLED: '0'
+        run: go test -tags ts_omit_logtail -count=1 .
+
       - name: Install dependencies
         run: npm ci
 
@@ -36,6 +49,8 @@ jobs:
         run: npm run test:proxy
 
       - name: Package NSIS installer
+        env:
+          CGO_ENABLED: '0'
         run: npm run package:installer
 
       - name: Upload Windows installer
