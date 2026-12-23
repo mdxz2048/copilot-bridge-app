@@ -23,7 +23,7 @@ const renewAfter = 180_000;
 export function eligible(path: string, init: RequestInit): boolean {
   return (path === "/v1/models" && (init.method ?? "GET") === "GET" && init.body == null)
     || (path === "/v1/responses" && init.method === "POST" && typeof init.body === "string"
-      && Buffer.byteLength(init.body) <= 64 * 1024 * 1024);
+      && Buffer.byteLength(init.body) <= 128 * 1024 * 1024); // Aligned with local Bridge, Pi gateway and Cloud /v1/responses.
 }
 
 // One call owns a single request. A transport error never resubmits its body.

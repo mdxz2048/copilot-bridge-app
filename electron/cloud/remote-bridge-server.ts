@@ -805,7 +805,7 @@ function responseFromEvent(
   return parsed.success ? parsed.data : null;
 }
 
-const LOCAL_BODY_LIMIT=64*1024*1024;
+const LOCAL_BODY_LIMIT=128*1024*1024; // Keep aligned with direct-transport eligible(), Pi gateway bodyMax and Cloud /v1/responses.
 async function readJson(request: IncomingMessage, onBytes?: (bytes:number)=>void): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -816,7 +816,7 @@ async function readJson(request: IncomingMessage, onBytes?: (bytes:number)=>void
     onBytes?.(size);
     if (size > LOCAL_BODY_LIMIT) {
       request.resume();
-      throw new CloudError("PAYLOAD_TOO_LARGE", "请求体超过本地 Bridge 的 64MiB 容量，请减少本轮内容或开启新会话。", {
+      throw new CloudError("PAYLOAD_TOO_LARGE", "请求体超过本地 Bridge 的 128MiB 容量，请减少本轮内容或开启新会话。", {
         httpStatus: 413,
       });
     }

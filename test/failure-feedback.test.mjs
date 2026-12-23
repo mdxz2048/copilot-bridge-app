@@ -137,8 +137,8 @@ test('request statistics measure full protocol payload independently of bounded 
  assert.equal(stats.inputCount,83);assert.equal(stats.toolCallCount,2);assert.equal(stats.toolArgumentBytes,150005);assert.equal(stats.toolOutputCount,1);assert.equal(stats.toolOutputBytes,Buffer.byteLength(JSON.stringify(request.input[2].output)));assert.deepEqual(result.requestStats.desktop,stats);assert.ok(result.truncated);assert.ok(Buffer.byteLength(JSON.stringify(result))<96*1024);assert.doesNotMatch(JSON.stringify(stats),/private|write|一/);
 });
 
-test('local Bridge forwards exact 64MiB code payload unchanged; oversized input returns diagnostic 413 before Cloud',async()=>{
- const limit=64*1024*1024,base={model:MODEL,input:[{type:'function_call',call_id:'large_call',name:'write_code',arguments:''}]},overhead=Buffer.byteLength(JSON.stringify(base));const code='CODE_START\n'+' '.repeat(limit-overhead-100)+'\nCODE_END';base.input[0].arguments=code;
+test('local Bridge forwards exact 128MiB code payload unchanged; oversized input returns diagnostic 413 before Cloud',async()=>{
+ const limit=128*1024*1024,base={model:MODEL,input:[{type:'function_call',call_id:'large_call',name:'write_code',arguments:''}]},overhead=Buffer.byteLength(JSON.stringify(base));const code='CODE_START\n'+' '.repeat(limit-overhead-100)+'\nCODE_END';base.input[0].arguments=code;
  // Account for JSON newline escapes; pad the actual JSON wire to exactly the boundary.
  let body=JSON.stringify(base);body+=' '.repeat(limit-Buffer.byteLength(body));assert.equal(Buffer.byteLength(body),limit);
  const fixture=await setup(request=>{assert.equal(request.input[0].arguments,code);throw new CloudError('PAYLOAD_TOO_LARGE','provider capacity',{httpStatus:413})});

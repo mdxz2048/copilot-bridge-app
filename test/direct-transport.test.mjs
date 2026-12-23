@@ -12,6 +12,9 @@ test("only fixed model paths are eligible",()=>{
   assert.equal(eligible("/v1/models",{}),true);
   for(const path of ["/v1/models?x","/api/v1/auth/login","/v1/responses","/health"])assert.equal(eligible(path,{}),false);
   assert.equal(eligible("/v1/responses",{method:"POST",body:"{}"}),true);
+  const limit=128*1024*1024;
+  assert.equal(eligible("/v1/responses",{method:"POST",body:"x".repeat(limit)}),true);
+  assert.equal(eligible("/v1/responses",{method:"POST",body:"x".repeat(limit+1)}),false);
   const bridge=new DirectBridge({device:"d",account:"a",takeKey:()=>"",executable:"unused",gateway:"unused"});
   assert.equal(bridge.select("someone-else","/v1/models",{headers:{"x-device-id":"d"}}),undefined);
 });
