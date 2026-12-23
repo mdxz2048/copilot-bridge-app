@@ -77,7 +77,10 @@ import {BillsSchema, FeedbackInputSchema, FeedbackListSchema, FeedbackSchema, ty
 import {ConsumptionSchema,ConsumptionDetailSchema,ConsumptionQuerySchema} from './consumption.js';
 import type { CloudTokenSession } from "./token-store.js";
 
+import type { DirectTransport } from "./direct-transport.js";
+
 export interface HttpCloudClientOptions {
+  direct?: DirectTransport;
   baseUrl: string;
   tokens: CloudTokenSession;
   devices: DeviceIdentityStore;
@@ -89,6 +92,7 @@ export interface HttpCloudClientOptions {
 }
 
 export class HttpCloudClient implements CloudClient {
+  private readonly direct?: DirectTransport;
   private readonly baseUrl: string;
   private readonly tokens: CloudTokenSession;
   private readonly devices: DeviceIdentityStore;
@@ -113,6 +117,7 @@ export class HttpCloudClient implements CloudClient {
 
   constructor(options: HttpCloudClientOptions) {
     this.baseUrl = new URL(options.baseUrl).toString().replace(/\/$/, "");
+    if(this.baseUrl==="https://ai.mddxz.top") this.direct=options.direct;
     this.tokens = options.tokens;
     this.devices = options.devices;
     this.deviceKeys = options.deviceKeys;
@@ -145,8 +150,10 @@ export class HttpCloudClient implements CloudClient {
     if(verified.device.deviceId!==device.deviceId)throw new CloudError('INVALID_SERVER_RESPONSE','恢复登录返回了不一致的设备号。');
     if(epoch!==this.identityEpoch)throw new CloudError('UNAUTHORIZED','登录状态已变化，请重新登录。');
     await this.tokens.rotate(verified);this.cachedUserId=verified.user.id;
+    this.direct?.activate(verified.user.id, device.deviceId);
   }
   async login(request: LoginRequest): Promise<LoginResponse> {
+    this.direct?.stop();
     const epoch=++this.identityEpoch;
     this.cachedUserId=null;
     const key = await this.deviceKeys.get();
@@ -167,6 +174,7 @@ export class HttpCloudClient implements CloudClient {
     await this.tokens.rotate(response);
     this.refreshBlocked=null;this.refreshRetryAt=0;this.refreshFailures=0;
     this.cachedUserId=response.user.id;
+    this.direct?.activate(response.user.id, body.device.deviceId);
     return response;
   }
 
@@ -178,7 +186,7 @@ export class HttpCloudClient implements CloudClient {
       if(epoch===this.identityEpoch){
         if(error instanceof CloudError&&['UNAUTHORIZED','DEVICE_REVOKED','ACCOUNT_DISABLED'].includes(error.code)){
           this.refreshBlocked=new CloudError(error.code,error.code==='UNAUTHORIZED'?'登录已失效，请重新登录。':error.message,{httpStatus:error.httpStatus});
-          this.cachedUserId=null;await this.tokens.clear();
+          this.cachedUserId=null;this.direct?.stop();await this.tokens.clear();
         }else if(error instanceof CloudError&&['SERVER_UNREACHABLE','RATE_LIMITED','GATEWAY_TIMEOUT'].includes(error.code)){this.refreshRetryAt=Date.now()+Math.min(60000,10000*2**Math.min(this.refreshFailures++,3));}
       }
       throw this.refreshBlocked??error;
@@ -227,6 +235,7 @@ export class HttpCloudClient implements CloudClient {
   }
 
   async logout(): Promise<void> {
+    this.direct?.stop();
     this.identityEpoch++;
     this.cachedUserId=null;
     try {
@@ -644,11 +653,9 @@ export class HttpCloudClient implements CloudClient {
     const signal = init.signal
       ? AbortSignal.any([init.signal, timeout])
       : timeout;
-    return this.fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers,
-      signal,
-    }).catch((error: unknown) => {
+    const request={...init,headers,signal};
+    const selected=this.direct?.select(this.getCachedUserId(),path,request);
+    return (selected ?? this.fetch(`${this.baseUrl}${path}`, request)).catch((error: unknown) => {
       if (error instanceof CloudError) throw error;
       throw new CloudError(
         "SERVER_UNREACHABLE",

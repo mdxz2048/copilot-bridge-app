@@ -1,0 +1,165 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"sync/atomic"
+	"time"
+
+	"github.com/tailscale/go-winio"
+	"golang.org/x/sys/windows"
+)
+
+type settings struct{ Nonce, Secret, Account, Device, Key string }
+
+func serve() error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in := bufio.NewReaderSize(os.Stdin, 8192)
+	line, err := in.ReadSlice('\n')
+	if err != nil {
+		return errors.New("missing configuration")
+	}
+	var cfg settings
+	if json.Unmarshal(line, &cfg) != nil || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(cfg.Nonce) || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(cfg.Secret) || cfg.Account == "" || cfg.Device == "" {
+		return errors.New("invalid configuration")
+	}
+	go func() { io.Copy(io.Discard, in); cancel() }()
+	ip, err := netip.ParseAddr(os.Getenv("BRIDGE_GATEWAY"))
+	expectedID := os.Getenv("BRIDGE_GATEWAY_ID")
+	if err != nil || expectedID == "" || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || os.Getenv("BRIDGE_CONTROL") != "https://net.mddxz.top" {
+		return errors.New("invalid product network")
+	}
+	ln, err := listenUserPipe(cfg.Nonce)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	name := fmt.Sprintf("bridge-%x", sha256.Sum256([]byte(cfg.Account+"\x00"+cfg.Device)))
+	s := node(name[:32])
+	defer s.Close()
+	s.AuthKey = cfg.Key
+	up, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	st, err := s.Up(up)
+	if err != nil {
+		return err
+	}
+	lc, err := s.LocalClient()
+	if err != nil {
+		return err
+	}
+	dm, err := lc.CurrentDERPMap(up)
+	if err != nil {
+		return err
+	}
+	if err = validateTrialMap(dm); err != nil {
+		return err
+	}
+	fmt.Println("node", st.Self.ID)
+	target := &url.URL{Scheme: "http", Host: ip.String() + ":8443"}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != target.Host {
+			return nil, errors.New("wrong gateway")
+		}
+		peer, err := lc.WhoIs(ctx, address)
+		if err != nil || peer.Node == nil || string(peer.Node.StableID) != expectedID {
+			return nil, errors.New("unverified gateway")
+		}
+		return s.Dial(ctx, network, address)
+	}
+	tr := &http.Transport{DialContext: dial, DisableCompression: true, IdleConnTimeout: 30 * time.Second}
+	defer tr.CloseIdleConnections()
+	var until atomic.Int64
+	handler := pipeHandler(cfg, target, tr, &until)
+	srv := http.Server{Handler: handler, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 20 * time.Minute, WriteTimeout: 70 * time.Minute, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	go func() { <-ctx.Done(); srv.Close() }()
+	go func() {
+		c := &http.Client{Transport: tr, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		for ctx.Err() == nil {
+			start := time.Now()
+			req, _ := http.NewRequestWithContext(ctx, "GET", target.String()+"/probe/ready", nil)
+			resp, err := c.Do(req)
+			ok := err == nil && resp.StatusCode == 204
+			if resp != nil {
+				resp.Body.Close()
+			}
+			direct := false
+			if ok && time.Since(start) < 350*time.Millisecond {
+				if status, err := lc.Status(ctx); err == nil {
+					for _, peer := range status.Peer {
+						for _, addr := range peer.TailscaleIPs {
+							if addr == ip && string(peer.ID) == expectedID && peer.CurAddr != "" && peer.PeerRelay == "" {
+								direct = true
+							}
+						}
+					}
+				}
+			}
+			if direct {
+				until.Store(time.Now().Add(13 * time.Second).UnixMilli())
+				fmt.Println("direct")
+			} else {
+				until.Store(0)
+				fmt.Println("fallback")
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(8 * time.Second):
+			}
+		}
+	}()
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func listenUserPipe(nonce string) (net.Listener, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	return winio.ListenPipe(`\\.\pipe\bridge-`+nonce, &winio.PipeConfig{SecurityDescriptor: "D:P(D;;GA;;;NU)(A;;GA;;;" + user.User.Sid.String() + ")"})
+}
+
+func pipeHandler(cfg settings, target *url.URL, tr http.RoundTripper, until *atomic.Int64) http.Handler {
+	proxy := httputil.ReverseProxy{Transport: tr, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {
+		p.SetURL(target)
+		p.Out.Header.Del("X-Bridge-Pipe")
+	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+		until.Store(0)
+		http.Error(w, "transport failed", 502)
+	}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Bridge-Pipe") != cfg.Secret || r.Header.Get("X-Device-ID") != cfg.Device || r.Header.Get("Upgrade") != "" {
+			w.WriteHeader(403)
+			return
+		}
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /v1/models", "POST /v1/responses":
+		default:
+			w.WriteHeader(404)
+			return
+		}
+		if until.Load() <= time.Now().UnixMilli() {
+			w.WriteHeader(503)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+}

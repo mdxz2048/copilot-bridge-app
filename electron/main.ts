@@ -28,6 +28,7 @@ import { SavedLogins } from "./cloud/saved-logins.js";
 import {SupportMail} from './cloud/support-mail.js';
 import { createFocusRefresh } from "./cloud/focus-refresh.js";
 import { HttpCloudClient } from "./cloud/http-cloud-client.js";
+import { DirectBridge } from "./cloud/direct-transport.js";
 import {
   cloudCredentialTarget,
   cloudDeviceKeyTarget,
@@ -94,7 +95,20 @@ const cloudTokens = new CloudTokenSession(
   ),
 );
 const savedLogins = new SavedLogins(join(app.getPath('userData'), 'cloud-saved-logins.enc'), new URL(cloudBaseUrl).origin, safeStorage);
+// Pilot only. Production enrollment must come from authenticated Cloud policy.
+let trialKey=process.env.BRIDGE_TRIAL_KEY ?? "";
+delete process.env.BRIDGE_TRIAL_KEY;
+const directBridge = !app.isPackaged && process.platform==="win32"
+  && process.env.BRIDGE_TRIAL==="1" && process.env.BRIDGE_TRIAL_ACCOUNT
+  && process.env.BRIDGE_TRIAL_DEVICE && process.env.BRIDGE_GATEWAY && process.env.BRIDGE_GATEWAY_ID
+  ? new DirectBridge({
+      executable:join(app.getAppPath(),"tools","bridge-net","bridge-net.exe"),
+      gateway:process.env.BRIDGE_GATEWAY, account:process.env.BRIDGE_TRIAL_ACCOUNT,
+      device:process.env.BRIDGE_TRIAL_DEVICE,
+      takeKey(){const key=trialKey;trialKey="";return key;},
+    }) : undefined;
 const cloudClient = new HttpCloudClient({
+  direct:directBridge,
   baseUrl: cloudBaseUrl,
   tokens: cloudTokens,
   devices: cloudDeviceIdentity,
@@ -148,6 +162,7 @@ const remoteBridge = new RemoteBridgeServer(
   (error) => {
     void cloudFoundation.handleRequestError(error).then(async (status) => {
       if (status.authState === "DEVICE_REVOKED") {
+        directBridge?.stop();
         await cloudTokens.clear();
         const bridge = await remoteBridge.stop();
         broadcast("bridge:status", bridge);
@@ -793,6 +808,7 @@ app.on("second-instance", () => {
 });
 
 app.on("before-quit", () => {
+  directBridge?.stop();
   logDiagnostic("Bridge before-quit");
   isQuitting = true;
 });
