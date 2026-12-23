@@ -762,6 +762,22 @@ ipcMain.handle('update:status', () => updater.status);
   },5000);
   modelTimer.unref();
   app.once("before-quit",()=>clearInterval(modelTimer));
+  // Report the last measured transport route per device so the admin console can show direct/relay + latency.
+  let lastRouteReported = "", lastRouteAt = 0;
+  const routeTimer = setInterval(() => {
+    const status = directBridge?.status();
+    if (!status || !cloudClient.getCachedUserId()) return;
+    const ready = status.phase === "ready" && status.mode !== "https";
+    const route = ready
+      ? { mode: status.mode as "direct" | "relay", latencyMs: status.latency ?? 0, measuredAt: status.checked || Date.now() }
+      : { mode: "https" as const, latencyMs: null, measuredAt: Date.now() };
+    const signature = `${route.mode}:${route.latencyMs}:${ready ? Math.floor(route.measuredAt / 30000) : 0}`;
+    if (signature === lastRouteReported && Date.now() - lastRouteAt < 60_000) return;
+    lastRouteReported = signature; lastRouteAt = Date.now();
+    void cloudClient.reportNetworkRoute(route).catch(() => { lastRouteReported = ""; });
+  }, 15000);
+  routeTimer.unref();
+  app.once("before-quit", () => clearInterval(routeTimer));
   policyTimer.unref();
   app.once("before-quit",()=>clearInterval(policyTimer));
   ensureTray();

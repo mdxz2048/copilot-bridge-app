@@ -604,6 +604,15 @@ export class HttpCloudClient implements CloudClient {
     };
   }
 
+  /** Report the helper's last measured transport route (direct/relay/https + latency) for the admin console. */
+  async reportNetworkRoute(route: { mode: "direct" | "relay" | "https"; latencyMs: number | null; measuredAt: number }): Promise<void> {
+    const body = JSON.stringify(route);
+    await withSingleTokenRefreshRetry(
+      () => this.authenticatedFetch("/api/v1/network/route", { method: "POST", body, headers: { "Content-Type": "application/json" } }, true),
+      () => this.refresh(),
+    );
+  }
+
   private authenticatedJson<T>(
     path: string,
     schema: z.ZodType<T>,
