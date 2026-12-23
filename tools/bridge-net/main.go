@@ -34,8 +34,11 @@ func node(name string) *tsnet.Server {
 	}
 	key := os.Getenv("BRIDGE_AUTH_KEY")
 	os.Unsetenv("BRIDGE_AUTH_KEY")
-	silent := func(string, ...any) {}
-	return &tsnet.Server{Hostname: name, Dir: dir, ControlURL: control, AuthKey: key, UserLogf: silent, Logf: silent}
+	logf := func(string, ...any) {}
+	if os.Getenv("BRIDGE_LOG") == "1" {
+		logf = log.Printf
+	}
+	return &tsnet.Server{Hostname: name, Dir: dir, ControlURL: control, AuthKey: key, UserLogf: logf, Logf: logf}
 }
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "serve" {

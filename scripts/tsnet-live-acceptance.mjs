@@ -146,9 +146,11 @@ try {
   await writeFile(marker, 'relay', { flag: 'wx' });
   await route('relay');
   await models('relay', 'relay');
+  await stream('relay', 'relay');
   await rm(marker);
   await route('direct');
   await models('recovered', 'direct');
+  await stream('recovered', 'direct');
   assert.equal(enrollments, 1, 'Recovery must retain the original binding');
   await wait(61_000);
   await stream('cancel', 'direct', true);
