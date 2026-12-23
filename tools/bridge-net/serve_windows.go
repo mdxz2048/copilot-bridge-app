@@ -20,6 +20,8 @@ import (
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
+	"tailscale.com/ipn/store/mem"
+	"tailscale.com/tailcfg"
 )
 
 type settings struct{ Nonce, Secret, Account, Device, Key string }
@@ -50,7 +52,10 @@ func serve() error {
 	name := fmt.Sprintf("bridge-%x", sha256.Sum256([]byte(cfg.Account+"\x00"+cfg.Device)))
 	s := node(name[:32])
 	defer s.Close()
+	s.Store = &mem.Store{}
+	s.Ephemeral = true
 	s.AuthKey = cfg.Key
+	cfg.Key = ""
 	up, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	st, err := s.Up(up)
@@ -87,6 +92,8 @@ func serve() error {
 	srv := http.Server{Handler: handler, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 20 * time.Minute, WriteTimeout: 70 * time.Minute, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { <-ctx.Done(); srv.Close() }()
 	go func() {
+		failures := 0
+		var retry time.Time
 		c := &http.Client{Transport: tr, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		for ctx.Err() == nil {
 			start := time.Now()
@@ -97,7 +104,8 @@ func serve() error {
 				resp.Body.Close()
 			}
 			direct := false
-			if ok && time.Since(start) < 350*time.Millisecond {
+			rtt := time.Since(start)
+			if ok {
 				if status, err := lc.Status(ctx); err == nil {
 					for _, peer := range status.Peer {
 						for _, addr := range peer.TailscaleIPs {
@@ -108,17 +116,42 @@ func serve() error {
 					}
 				}
 			}
+			mode := "fallback"
+			delay := 8 * time.Second
 			if direct {
-				until.Store(time.Now().Add(13 * time.Second).UnixMilli())
-				fmt.Println("direct")
+				failures = 0
+				retry = time.Time{}
+				mode = "direct"
+			} else {
+				if ok && rtt < 1200*time.Millisecond {
+					mode = "relay"
+				}
+				if time.Now().After(retry) {
+					op, done := context.WithTimeout(ctx, 1500*time.Millisecond)
+					_ = lc.DebugAction(op, "restun")
+					_, _ = lc.Ping(op, ip, tailcfg.PingDisco)
+					done()
+					retry = time.Now().Add(retryDelay(failures))
+					failures++
+				}
+				if left := time.Until(retry); left < delay {
+					delay = left
+				}
+			}
+			if mode != "fallback" {
+				until.Store(time.Now().Add(16 * time.Second).UnixMilli())
 			} else {
 				until.Store(0)
-				fmt.Println("fallback")
 			}
+			next := int64(0)
+			if !retry.IsZero() {
+				next = retry.UnixMilli()
+			}
+			fmt.Printf("route %s %d %d\n", mode, rtt.Milliseconds(), next)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(8 * time.Second):
+			case <-time.After(delay):
 			}
 		}
 	}()
@@ -151,6 +184,13 @@ func pipeHandler(cfg settings, target *url.URL, tr http.RoundTripper, until *ato
 			return
 		}
 		switch r.Method + " " + r.URL.RequestURI() {
+		case "POST /api/v1/network/confirm":
+			if r.ContentLength < 1 || r.ContentLength > 4096 {
+				w.WriteHeader(400)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+			return
 		case "GET /v1/models", "POST /v1/responses":
 		default:
 			w.WriteHeader(404)
@@ -162,4 +202,8 @@ func pipeHandler(cfg settings, target *url.URL, tr http.RoundTripper, until *ato
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+func retryDelay(n int) time.Duration {
+	steps := [...]time.Duration{2, 5, 10, 30, 60, 120}
+	return steps[min(n, len(steps)-1)] * time.Second
 }

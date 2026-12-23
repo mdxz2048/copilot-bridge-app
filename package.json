@@ -9,7 +9,8 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "npm run build:proxy && tsc -p tsconfig.renderer.json && vite build && tsc -p tsconfig.electron.json",
+    "build:network": "cd tools/bridge-net && go build -tags ts_omit_logtail -ldflags \"-s -w\" -o bridge-net.exe .",
+    "build": "npm run build:network && npm run build:proxy && tsc -p tsconfig.renderer.json && vite build && tsc -p tsconfig.electron.json",
     "build:proxy": "npm --prefix vendor/copilot-sdk-proxy run build",
     "postinstall": "npm run build:proxy",
     "preview": "vite preview",
@@ -66,6 +67,7 @@
       "node_modules/**"
     ],
     "extraResources": [
+      {"from":"tools/bridge-net/bridge-net.exe","to":"bridge-net.exe"},
       {
         "from": "dist-electron",
         "to": "gateway-runtime",

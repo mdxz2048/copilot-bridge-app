@@ -1,5 +1,6 @@
 import { zhCN } from "../locales/zh-CN";
 import { UpdateControl } from "./UpdateControl";
+import { LinkStatus } from "./LinkStatus";
 
 export function AppTitleBar({ onSettings, version }: { onSettings(): void; version?: string }) {
   return (
@@ -7,6 +8,7 @@ export function AppTitleBar({ onSettings, version }: { onSettings(): void; versi
       <span className="app-mark" aria-hidden="true" />
       <strong>{zhCN.appName}</strong>
       <div className="title-bar-tools">
+        <LinkStatus />
         <UpdateControl currentVersion={version}/>
         <button aria-label="设置" title="设置" className="title-tool-button settings-button" onClick={onSettings} type="button">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">

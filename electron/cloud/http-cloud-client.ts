@@ -234,7 +234,28 @@ export class HttpCloudClient implements CloudClient {
     if (verified.device.deviceId !== device.deviceId) throw new CloudError("INVALID_SERVER_RESPONSE", "Cloud registered an unexpected device identity.");
   }
 
+  async networkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke",data:object,
+    send?:(path:string,init:RequestInit)=>Promise<Response>) {
+    const path="/api/v1/network/"+op;
+    const body=JSON.stringify(data);
+    const identity=await this.devices.get();
+    const key=await this.deviceKeys.get();
+    const token=this.tokens.getAccessToken();
+    if(!token || this.getCachedUserId()!==account || identity.deviceId!==device ||
+       (op==="confirm")!==Boolean(send))throw Error("Inactive network session");
+    const headers=new Headers(this.defaultHeaders);
+    headers.set("Authorization","Bearer "+token);
+    headers.set("X-Device-ID",device);
+    headers.set("Content-Type","application/json");
+    key.sign("POST",this.baseUrl+path,token,body).forEach((v,k)=>headers.set(k,v));
+    const init:RequestInit={body,headers,method:"POST",redirect:"error",signal:AbortSignal.timeout(op==="revoke"?2500:25000)};
+    const res=await (send?send(path,init):this.fetch(this.baseUrl+path,init));
+    if(!res.ok){await res.body?.cancel();throw Error("Network "+op+" "+res.status);}
+    return op==="enroll"?await res.json():null;
+  }
+
   async logout(): Promise<void> {
+    await this.direct?.revoke?.();
     this.direct?.stop();
     this.identityEpoch++;
     this.cachedUserId=null;

@@ -319,6 +319,7 @@ declare global {
       cancelCopilotLogin(): Promise<void>;
       openCopilotVerification(url: string): Promise<void>;
       onCopilotLoginStatus(handler: (status: AuthStatus) => void): () => void;
+      networkStatus(): Promise<{mode:'https'|'relay'|'direct'; latency:number|null;phase:'idle'|'starting'|'retry'|'ready';next:number;checked:number}>;
       getBridgeStatus(): Promise<BridgeStatus>;
       startBridge(): Promise<BridgeStatus>;
       restartBridge(): Promise<BridgeStatus>;

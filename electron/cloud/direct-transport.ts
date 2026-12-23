@@ -8,16 +8,15 @@ import { performance } from "node:perf_hooks";
 export interface DirectTransport {
   activate(account: string, device: string): void;
   stop(): void;
+  revoke?():Promise<void>;
   select(account: string|null, path: string, init: RequestInit): Promise<Response>|undefined;
 }
 
-type Options = {
-  executable: string;
-  gateway: string;
-  account: string;
-  device: string;
-  takeKey(): string;
-};
+type Options = {executable:string};
+type NetworkRequest=import("./http-cloud-client.js").HttpCloudClient["networkRequest"];
+type Status={mode:"https"|"relay"|"direct";latency:number|null;phase:"idle"|"starting"|"retry"|"ready";next:number;checked:number};
+type Session={account:string;device:string;bindingId?:string;child?:ChildProcessWithoutNullStreams;timer?:NodeJS.Timeout;
+  pipe:string;secret:string;confirmed:boolean;until:number; failures:number};
 
 export function eligible(path: string, init: RequestInit): boolean {
   return (path === "/v1/models" && (init.method ?? "GET") === "GET" && init.body == null)
@@ -28,7 +27,7 @@ export function eligible(path: string, init: RequestInit): boolean {
 // One call owns a single request. A transport error never resubmits its body.
 export function pipeRequest(socketPath: string, secret: string, path: string, init: RequestInit): Promise<Response> {
   return new Promise((resolve,reject) => {
-    if (!eligible(path,init)) throw new Error("Unsupported bridge operation");
+    if (!eligible(path,init) && !(path==="/api/v1/network/confirm" && init.method==="POST")) throw new Error("Unsupported bridge operation");
     const headers = new Headers(init.headers);
     const body = typeof init.body === "string" ? Buffer.from(init.body) : undefined;
     headers.set("x-bridge-pipe", secret);
@@ -56,64 +55,106 @@ export function pipeRequest(socketPath: string, secret: string, path: string, in
 }
 
 export class DirectBridge implements DirectTransport {
-  private readonly options: Options;
-  private active?: { child: ChildProcessWithoutNullStreams; pipe: string; secret:string; until:number };
-  private retryAfter=0;
-  constructor(options:Options) { this.options=options; }
-
-  activate(account:string,device:string) {
-    if(account!==this.options.account || device!==this.options.device){this.stop();return;}
-    if(this.active || performance.now()<this.retryAfter)return;
-    this.retryAfter=performance.now()+30_000;
-    try {
-      const nonce=randomBytes(32).toString("hex");
-      const secret=randomBytes(32).toString("hex");
-      const child=spawn(this.options.executable,["serve"],{
-        windowsHide:true,stdio:"pipe",
-        env:{
-          SystemRoot:process.env.SystemRoot, APPDATA:process.env.APPDATA,
-          LOCALAPPDATA:process.env.LOCALAPPDATA, USERPROFILE:process.env.USERPROFILE,
-          TEMP:process.env.TEMP,TMP:process.env.TMP,
-          HTTP_PROXY:process.env.HTTP_PROXY,HTTPS_PROXY:process.env.HTTPS_PROXY,
-          BRIDGE_CONTROL:"https://net.mddxz.top",BRIDGE_GATEWAY:this.options.gateway,
-          BRIDGE_GATEWAY_ID:process.env.BRIDGE_GATEWAY_ID,
-          NO_PROXY:[process.env.NO_PROXY,"net.mddxz.top","derp.mddxz.top"].filter(Boolean).join(","),
-        },
-      });
-      const active={child,secret,pipe:"\\\\.\\pipe\\bridge-"+nonce,until:0};
-      this.active=active;
-      const closed=()=>{if(this.active===active)this.active=undefined;};
-      child.once("error",closed);
-      child.once("exit",closed);
-      child.stdin.on("error",()=>{if(this.active===active)this.stop();});
-      child.stderr.resume();
-      createInterface({input:child.stdout}).on("line",line=>{
-        active.until=line==="direct"?performance.now()+12_000:0;
-      });
-      child.stdin.write(JSON.stringify({nonce,secret,account,device,key:this.options.takeKey()})+"\n");
-    } catch { this.stop(); }
+  private current?:Session;
+  private send?:NetworkRequest;
+  private route=DirectBridge.idle();
+  private readonly options:Options;
+  constructor(options:Options){this.options=options}
+  configure(send:NetworkRequest){this.send=send}
+  static idle():Status{return {mode:"https",latency:null,phase:"idle",next:0,checked:0}}
+  status():Status{
+    if(this.route.mode!=="https" && (!this.current || this.current.until<=performance.now()))
+      return {...DirectBridge.idle(),phase:"retry"};
+    return {...this.route};
   }
-
+  activate(account:string,device:string){
+    if(!this.send||!account||!device)return;
+    if(this.current?.account===account&&this.current.device===device)return;
+    this.stop();
+    const s:Session={account,device,pipe:"",secret:"",confirmed:false,until:0,failures:0};
+    this.current=s;
+    void this.start(s).catch(()=>this.retry(s));
+  }
+  private async start(s:Session){
+    if(this.current!==s)return;
+    this.route={...DirectBridge.idle(),phase:"starting"};
+    const {account,device}=s;
+    const grant=await this.send!(account,device,"enroll",{}) as Record<string,string>;
+    if(this.current!==s)return;
+    if(!grant?.key||!grant.gateway||!grant.gatewayId||!grant.bindingId||!grant.challenge)throw Error("Incomplete network grant");
+    s.bindingId=grant.bindingId;
+    const nonce=randomBytes(32).toString("hex");
+    s.pipe="\\\\.\\pipe\\bridge-"+nonce;
+    s.secret=randomBytes(32).toString("hex");
+    const child=s.child=spawn(this.options.executable,["serve"],{
+      windowsHide:true,stdio:"pipe",
+      env:{
+        SystemRoot:process.env.SystemRoot, APPDATA:process.env.APPDATA,
+        LOCALAPPDATA:process.env.LOCALAPPDATA, USERPROFILE:process.env.USERPROFILE,
+        TEMP:process.env.TEMP,TMP:process.env.TMP,
+        BRIDGE_CONTROL:"https://net.mddxz.top",BRIDGE_GATEWAY:grant.gateway,
+        BRIDGE_GATEWAY_ID:grant.gatewayId,
+      },
+    });
+    const fail=()=>this.retry(s);
+    child.once("error",fail);child.once("exit",fail);child.stdin.on("error",fail);
+    child.stderr.resume();
+    const watch=()=>{clearTimeout(s.timer);s.timer=setTimeout(fail,60000);s.timer.unref()};
+    watch();
+    let pending=false;
+    createInterface({input:child.stdout}).on("line",line=>{
+      if(this.current!==s)return;
+      if(!pending && /^node \d+$/.test(line)){
+        pending=true;
+        void this.send!(account,device,"confirm",{bindingId:s.bindingId,challenge:grant.challenge},
+          (path,init)=>pipeRequest(s.pipe,s.secret,path,init)).then(()=>{s.confirmed=true},fail);
+      }
+      const m=/^route (direct|relay|fallback) (\d+) (\d+)$/.exec(line);
+      if(!m||!s.confirmed)return;
+      watch();
+      const mode=m[1]==="direct"?"direct":m[1]==="relay"?"relay":"https";
+      s.until=mode==="https"?0:performance.now()+16000;
+      if(s.until)s.failures=0;
+      this.route={mode,latency:s.until?Number(m[2]):null,phase:s.until?"ready":"retry",
+        next:Number(m[3]),checked:s.until?Date.now():0};
+    });
+    child.stdin.write(JSON.stringify({nonce,secret:s.secret,account,device,key:grant.key})+"\n");
+    grant.key="";
+  }
+  private retry(s:Session){
+    if(this.current!==s)return;
+    this.stop();
+    const delay=Math.min(120000,30000*2**s.failures);
+    const next:Session={account:s.account,device:s.device,pipe:"",secret:"",confirmed:false,until:0,failures:s.failures+1,bindingId:s.bindingId};
+    this.current=next;
+    this.route={...DirectBridge.idle(),phase:"retry",next:Date.now()+delay};
+    next.timer=setTimeout(()=>void this.start(next).catch(()=>this.retry(next)),delay);
+    next.timer.unref();
+  }
+  async revoke(){
+    const s=this.current;
+    this.stop();
+    if(s?.bindingId)await this.send?.(s.account,s.device,"revoke",{bindingId:s.bindingId}).catch(()=>{});
+  }
   stop(){
-    const active=this.active;
-    this.active=undefined;
-    if(!active)return;
-    active.child.stdin.end();
-    const timer=setTimeout(()=>{if(active.child.exitCode===null)active.child.kill();},5000);
+    const s=this.current;
+    this.current=undefined;
+    this.route=DirectBridge.idle();
+    clearTimeout(s?.timer);
+    const child=s?.child;
+    if(!child||child.exitCode!==null)return;
+    child.stdin.end();
+    const timer=setTimeout(()=>{if(child.exitCode===null)child.kill()},5000);
     timer.unref();
-    active.child.once("exit",()=>clearTimeout(timer));
+    child.once("exit",()=>clearTimeout(timer));
   }
-
-  select(account:string|null,path:string,init:RequestInit) {
-    if(!account || !eligible(path,init))return;
-    const device=new Headers(init.headers).get("x-device-id");
-    if(!device)return;
-    this.activate(account,device);
-    const active=this.active;
-    if(!active || active.until<=performance.now())return;
-    return pipeRequest(active.pipe,active.secret,path,init).then(response=>{
-      if(response.status>=500)active.until=0;
-      return response;
-    },err=>{active.until=0;throw err;});
+  select(account:string|null,path:string,init:RequestInit){
+    const s=this.current;
+    if(!s||s.account!==account||!eligible(path,init)||!s.confirmed||s.until<=performance.now()
+      ||new Headers(init.headers).get("x-device-id")!==s.device)return;
+    return pipeRequest(s.pipe,s.secret,path,init).then(res=>{
+      if(res.status>=500)s.until=0;
+      return res;
+    },err=>{s.until=0;throw err});
   }
 }

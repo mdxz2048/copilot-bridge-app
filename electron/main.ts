@@ -95,18 +95,10 @@ const cloudTokens = new CloudTokenSession(
   ),
 );
 const savedLogins = new SavedLogins(join(app.getPath('userData'), 'cloud-saved-logins.enc'), new URL(cloudBaseUrl).origin, safeStorage);
-// Pilot only. Production enrollment must come from authenticated Cloud policy.
-let trialKey=process.env.BRIDGE_TRIAL_KEY ?? "";
-delete process.env.BRIDGE_TRIAL_KEY;
-const directBridge = !app.isPackaged && process.platform==="win32"
-  && process.env.BRIDGE_TRIAL==="1" && process.env.BRIDGE_TRIAL_ACCOUNT
-  && process.env.BRIDGE_TRIAL_DEVICE && process.env.BRIDGE_GATEWAY && process.env.BRIDGE_GATEWAY_ID
-  ? new DirectBridge({
-      executable:join(app.getAppPath(),"tools","bridge-net","bridge-net.exe"),
-      gateway:process.env.BRIDGE_GATEWAY, account:process.env.BRIDGE_TRIAL_ACCOUNT,
-      device:process.env.BRIDGE_TRIAL_DEVICE,
-      takeKey(){const key=trialKey;trialKey="";return key;},
-    }) : undefined;
+const directBridge = process.platform==="win32" && cloudBaseUrl==="https://ai.mddxz.top"
+  && process.env.BRIDGE_DISABLE_NETWORK!=="1"
+  ? new DirectBridge({executable:app.isPackaged ? join(process.resourcesPath,"bridge-net.exe")
+    : join(app.getAppPath(),"tools","bridge-net","bridge-net.exe")}) : undefined;
 const cloudClient = new HttpCloudClient({
   direct:directBridge,
   baseUrl: cloudBaseUrl,
@@ -117,6 +109,7 @@ const cloudClient = new HttpCloudClient({
     cloudDeviceKeyTarget(cloudBaseUrl, app.getPath("userData")),
   ),
 });
+directBridge?.configure(cloudClient.networkRequest.bind(cloudClient));
 const supportMail=new SupportMail();
 const failureFeedback=new FailureFeedbackOutbox({
   path:join(app.getPath("userData"),"diagnostics","failure-outbox.enc"),encryption:safeStorage,
@@ -544,6 +537,7 @@ ipcMain.handle('update:status', () => updater.status);
   ipcMain.handle("system:restart", () => {
     throw new Error("自动重启已暂时禁用。请先解决 Windows 蓝屏问题，再手动重启以应用环境切换。");
   });
+  ipcMain.handle("network:status",()=>directBridge?.status() ?? DirectBridge.idle());
   ipcMain.handle("bridge:status", () => bridgeManager.getStatus());
   ipcMain.handle("chatgpt:status", () => chatGptManager.refreshStatus());
   ipcMain.handle("chatgpt:install", async () => {
