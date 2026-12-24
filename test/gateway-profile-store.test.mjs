@@ -394,13 +394,13 @@ test("runtime edits require no snapshot synchronization and restore only connect
 });
 
 
-test("switching from Original to Cloud writes DeepSeek 1017 as the official client default", async () => {
+test("switching from Original to Cloud writes official DeepSeek as the official client default", async () => {
   const directory = await mkdtemp(join(tmpdir(), "bridge-cloud-default-"));
   try {
     const file = join(directory, "config.toml");
     await writeFile(file, 'model = "original-model"\n');
     const store = new GatewayProfileStore(directory, join(directory, "switch.json"), "node", ["helper"]);
-    const preferred = "bailian/deepseek-v4.1-flash-1017";
+    const preferred = "deepseek/deepseek-flash";
     await store.activate("bridge", preferred);
     assert.equal(parse(await readFile(file, "utf8")).model, preferred);
     await store.activate("original");

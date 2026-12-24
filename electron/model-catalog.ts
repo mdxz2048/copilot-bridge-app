@@ -15,22 +15,23 @@ export type CatalogSourceModel = {
   supportsReasoningEffort: boolean;
 };
 
-/** A new switch to Cloud starts with the requested default, when authorized. */
+function available(model: CatalogSourceModel) {
+  return !model.id.startsWith("bailian/") && (!model.availability || model.availability === "READY");
+}
+
+/** Prefer official DeepSeek on activation, including when reading a stale catalog. */
 export function cloudActivationModel(models: CatalogSourceModel[]): string | null {
-  const ready = models.filter(model => !model.availability || model.availability === "READY");
-  return ready.find(model => model.id === "bailian/deepseek-v4.1-flash-1017")?.id
-    ?? ready.find(model => model.id === "deepseek/deepseek-flash")?.id
+  const ready = models.filter(available);
+  return ready.find(model => model.id === "deepseek/deepseek-flash")?.id
     ?? ready[0]?.id ?? null;
 }
 
 const BASE_INSTRUCTIONS = "You are a careful coding assistant running in a desktop workspace. Help the user complete their task. Follow the applicable system and developer instructions and repository guidance. Use available tools to inspect, edit, and verify work when requested. Protect credentials. Report results and material limitations clearly. Answer in the user's language.";
 
-const fallbackContextWindow = (id: string) => id.startsWith("bailian/") ? 1_000_000
-  : id.startsWith("openai/") ? 272_000
+const fallbackContextWindow = (id: string) => id.startsWith("openai/") ? 272_000
   : id.startsWith("deepseek/") ? 128_000
   : 272_000;
 
-const effectivePercent = (id: string) => id.startsWith("bailian/") ? 100 : 95;
 
 type CatalogModel = Record<string, unknown> & { slug: string };
 export type ModelCatalog = { models: CatalogModel[] };
@@ -38,7 +39,7 @@ export type ModelCatalog = { models: CatalogModel[] };
 function catalogEntry(model: CatalogSourceModel, index: number): CatalogModel {
   const displayName = model.displayName ?? model.id.split("/").at(-1)!.replace(/-/g, " ").replace(/\b\w/g, letter => letter.toUpperCase());
   const contextWindow = model.contextWindow ?? fallbackContextWindow(model.id);
-  const percent = model.effectiveContextWindowPercent ?? effectivePercent(model.id);
+  const percent = model.effectiveContextWindowPercent ?? 95;
   const reasoning = model.supportsReasoningEffort === true;
   return {
     slug: model.id,
@@ -84,7 +85,7 @@ function catalogEntry(model: CatalogSourceModel, index: number): CatalogModel {
 
 /** Build a per-user catalog containing only models that are currently usable. */
 export function buildModelCatalog(models: CatalogSourceModel[]): ModelCatalog {
-  return { models: models.filter(model => !model.availability || model.availability === "READY").map(catalogEntry) };
+  return { models: models.filter(available).map(catalogEntry) };
 }
 
 export function catalogHash(catalog: ModelCatalog): string {
