@@ -15,6 +15,7 @@ import type {
   ProfileStatus,
 } from "./bridge-api";
 import { AppTitleBar } from "./components/AppTitleBar";
+import { RemoteConnectionModal } from "./components/RemoteConnectionModal";
 import { AccountSummaryCard } from "./components/AccountSummaryCard";
 import { BridgeActivationBar } from "./components/BridgeActivationBar";
 import { Button } from "./components/Button";
@@ -61,6 +62,8 @@ export function App() {
   const [cloudOpen, setCloudOpen] = useState(false);
   const [topupOpen, setTopupOpen] = useState(false);
   const [cloudLoginIssue, setCloudLoginIssue] = useState<"SUBSCRIPTION_REQUIRED" | null>(null);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  useEffect(() => {setRemoteOpen(false);}, [cloud?.account, cloud?.authState]);
   const [progressOpen, setProgressOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(false);
@@ -335,7 +338,10 @@ export function App() {
 
   return (
     <main>
-      <AppTitleBar version={version} onSettings={() => setSettingsOpen(true)} />
+      <AppTitleBar version={version} onSettings={() => setSettingsOpen(true)}
+        onRemote={cloud?.authState === "AUTHENTICATED" ? () => setRemoteOpen(true) : undefined} />
+      {remoteOpen && cloud?.authState === "AUTHENTICATED" &&
+        <RemoteConnectionModal key={`remote-${cloud.account}`} onClose={() => setRemoteOpen(false)} />}
       <div className="app-content">
       {cloud && cloud.updateState !== "CURRENT" && (
         <div className="product-alert" role="status">

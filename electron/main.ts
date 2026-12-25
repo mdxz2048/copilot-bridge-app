@@ -3,7 +3,7 @@ import {inviteMessage} from "./invite-message.js";
 import { ConversationCache } from './cloud/conversation-cache.js';
 import { safeStorage } from 'electron';
 import { BridgeTrace } from './cloud/bridge-trace.js';
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, session, shell, Tray } from "electron";
 import { UpdateManager } from './update-manager.js';
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -42,6 +42,7 @@ import { RemoteBridgeServer } from "./cloud/remote-bridge-server.js";
 import { FailureFeedbackOutbox } from "./cloud/failure-feedback.js";
 import { performServiceSwitch } from "./service-switcher.js";
 import { prepareOfficialClientConnection, restartOfficialClientForProfile } from "./official-client-flow.js";
+import { RemoteConnection } from "./remote-connection.js";
 
 const bridgeHome = join(process.env.USERPROFILE ?? "", ".copilot-bridge", "profiles", "bridge", "codex-home");
 const originalHome = join(process.env.USERPROFILE ?? "", ".codex");
@@ -102,6 +103,16 @@ const directBridge = process.platform==="win32" && cloudBaseUrl==="https://ai.md
 const cloudClient = new HttpCloudClient({
   direct:directBridge,
   baseUrl: cloudBaseUrl,
+  fetch: process.platform === "win32" ? async (input, init) => {
+    // Node fetch does not use the Windows system proxy configured for Electron.
+    const url = input instanceof Request ? input.url : String(input);
+    await app.whenReady();
+    const route = await session.defaultSession.resolveProxy(url);
+    if (route && route !== "DIRECT") {
+      return net.fetch(input instanceof Request ? input : url, { ...init, credentials: "omit" });
+    }
+    return globalThis.fetch(input, init);
+  } : undefined,
   tokens: cloudTokens,
   devices: cloudDeviceIdentity,
   deviceKeys: new DeviceKeyStore(
@@ -110,6 +121,13 @@ const cloudClient = new HttpCloudClient({
   ),
 });
 directBridge?.configure(cloudClient.networkRequest.bind(cloudClient));
+const remoteConnection = new RemoteConnection({
+  file: join(app.getPath("userData"), "remote-connection.json"),
+  shim: app.isPackaged ? join(process.resourcesPath, "codex-shim.exe")
+    : join(app.getAppPath(), "tools", "codex-shim", "codex-shim.exe"),
+  cloud: cloudClient, vault: localCredentials, siteOrigin: new URL(cloudBaseUrl).origin,
+  launchChatGpt: () => chatGptManager.launch(),
+});
 const supportMail=new SupportMail();
 const failureFeedback=new FailureFeedbackOutbox({
   path:join(app.getPath("userData"),"diagnostics","failure-outbox.enc"),encryption:safeStorage,
@@ -504,6 +522,21 @@ app.whenReady().then(async () => {
     });
   }
   ipcMain.handle("profile:status", () => profileStore.getStatus());
+  remoteConnection.start();
+  app.once("before-quit", () => remoteConnection.close());
+  ipcMain.handle("remote:status", () => remoteConnection.status());
+  ipcMain.handle("remote:open", (_event, channel: unknown, renew: unknown) => {
+    if (channel !== "web" && channel !== "feishu") throw Error("请选择网页或飞书。");
+    return remoteConnection.openChannel(channel, renew === true);
+  });
+  ipcMain.handle("remote:project-enabled", (_event, id: string, enabled: unknown) => {
+    if (typeof enabled !== "boolean") throw Error("项目状态无效。");
+    return remoteConnection.setProjectEnabled(id, enabled);
+  });
+  ipcMain.handle("remote:approve", (_event, id: string, approved: boolean) => remoteConnection.approve(id, approved));
+  ipcMain.handle("remote:revoke", (_event, id?: string) => remoteConnection.revoke(id));
+  ipcMain.handle("remote:feishu-reconnect", () => remoteConnection.reconnectFeishu());
+  ipcMain.handle("remote:feishu-unlink", () => remoteConnection.unlinkFeishu());
   ipcMain.handle("app:version", () => app.getVersion());
   ipcMain.handle('invite:message', async () => {
   const [summary,configuration]=await Promise.all([cloudClient.getReferralSummary(),cloudClient.getClientConfig().catch(()=>null)]);
@@ -619,6 +652,7 @@ ipcMain.handle('update:status', () => updater.status);
   ipcMain.handle('cloud:saved-login', (_event, email: string) => savedLogins.get(email));
   ipcMain.handle('cloud:forget-login', (_event, email: string) => savedLogins.forget(email));
   ipcMain.handle("cloud:logout", async () => {
+    await remoteConnection.logout();
     const status = await cloudFoundation.logout();
     broadcast("cloud:status", status);
     return status;

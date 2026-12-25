@@ -613,6 +613,11 @@ export class HttpCloudClient implements CloudClient {
     );
   }
 
+  remoteWorkspace<T>(path: string, schema: z.ZodType<T>, body: object): Promise<T> {
+    return this.authenticatedJson("/api/v1/remote/desktop/" + path, schema,
+      {method: "POST", body: JSON.stringify(body)}, true);
+  }
+
   private authenticatedJson<T>(
     path: string,
     schema: z.ZodType<T>,

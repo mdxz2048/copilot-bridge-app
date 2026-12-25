@@ -3,14 +3,18 @@ import { promisify } from "node:util";
 import type { UserEnvironment } from "./profile-store.js";
 
 const execFileAsync = promisify(execFile);
-const registryPath = "HKCU\\Environment";
-
 export class WindowsUserEnvironment implements UserEnvironment {
+  private readonly registryPath: string;
+
+  constructor(registryPath = "HKCU\\Environment") {
+    this.registryPath = registryPath;
+  }
+
   async read(name: string): Promise<string | null> {
     try {
       const { stdout } = await execFileAsync("reg.exe", [
         "query",
-        registryPath,
+        this.registryPath,
         "/v",
         name,
       ]);
@@ -27,7 +31,7 @@ export class WindowsUserEnvironment implements UserEnvironment {
   async write(name: string, value: string | null): Promise<void> {
     if (value === null) {
       try {
-        await execFileAsync("reg.exe", ["delete", registryPath, "/v", name, "/f"]);
+        await execFileAsync("reg.exe", ["delete", this.registryPath, "/v", name, "/f"]);
       } catch (error: unknown) {
         if (!(error instanceof Error && "code" in error && error.code === 1)) {
           throw error;
@@ -37,7 +41,7 @@ export class WindowsUserEnvironment implements UserEnvironment {
     }
     await execFileAsync("reg.exe", [
       "add",
-      registryPath,
+      this.registryPath,
       "/v",
       name,
       "/t",

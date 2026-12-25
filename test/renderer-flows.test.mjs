@@ -60,6 +60,7 @@ async function mountApp({
   savedLogins = [],
   delaySavedLogin = false,
   networkStatus,
+  remoteApi,
 } = {}) {
   const dom = new JSDOM("<div id='app'></div>", {
     url: "http://localhost/",
@@ -131,6 +132,7 @@ async function mountApp({
   let failNextSwitch = failSwitch;
   dom.window.copilotBridge = {
     networkStatus,
+    ...remoteApi,
     composeSupportMail:async()=>{events.push('composeSupportMail');},
     getProfileStatus: async () => ({
       activeProfile,
@@ -1019,4 +1021,57 @@ test('late saved password never overwrites another selected account or a manuall
 });
 test('online notification refreshes cloud automatically without switching profiles',async()=>{
  const app=await mountApp({initialSettings:{onboardingCompleted:true}});try{await app.networkOnline();assert.deepEqual(app.events,['refreshCloud']);}finally{await app.dispose();}
+});
+
+test("remote setup offers two channels and applies project checkboxes after scanning", async () => {
+  const calls = [];
+  const qr = {url: "https://example.test/remote#pair=fixture", expiresAt: new Date(Date.now() + 60000).toISOString()};
+  const status = {
+    ready: false, projectsLoading: false, projectsError: false, pair: null, requests: [], sessions: [], error: "",
+    projects: [],
+    feishu: {state: "UNBOUND", bound: false, qr: null},
+  };
+  const app = await mountApp({initialCloudState: "AUTHENTICATED", activeProfile: "bridge", remoteApi: {
+    remoteStatus: async () => structuredClone(status),
+    openRemoteChannel: async channel => {
+      calls.push(channel);
+      if (channel === "web") status.pair = qr;
+      if (channel === "feishu") status.feishu = {state: "WAITING", bound: false, qr};
+    },
+    setRemoteProjectEnabled: async (id, enabled) => {
+      calls.push([id, enabled]);
+      status.projects[0].enabled = enabled;
+    },
+  }});
+  try {
+    await app.click("远程连接");
+    assert.equal(app.document.querySelectorAll('button[aria-label="远程连接"]').length, 1);
+    const modal = app.document.querySelector('[aria-label="远程连接"][role="dialog"]');
+    assert.deepEqual([...modal.querySelectorAll(".remote-tabs button")].map(button => button.textContent), ["飞书", "网页"]);
+    assert.doesNotMatch(modal.textContent, /切换联动|配置联动|生成网页二维码/);
+    assert.equal(modal.querySelector('input[type="checkbox"]'), null);
+    assert.deepEqual(calls, []);
+    await app.click("网页");
+    assert.match(modal.textContent, /用手机相机扫码/);
+    assert.match(modal.textContent, /等待 ChatGPT 连接后同步项目/);
+    assert.doesNotMatch(modal.textContent, /选择其他文件夹/);
+    const project = '[aria-label="允许远程控制的项目"] input[type="checkbox"]';
+    assert.equal(app.document.querySelector(project), null);
+    status.ready = true;
+    status.projects = [{id: "fixture", name: "Bridge Cloud", path: "E:\\BridgeCloud", enabled: false}];
+    for (let i = 0; i < 30 && !app.document.querySelector(project); i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(app.document.querySelector(project).checked, false);
+    await app.clickSelector(project);
+    assert.equal(app.document.querySelector(project).checked, true);
+    await app.click("飞书");
+    assert.match(modal.textContent, /使用飞书扫一扫/);
+    assert.equal(app.document.querySelector(project).checked, true);
+    await app.clickSelector(project);
+    assert.equal(app.document.querySelector(project).checked, false);
+    assert.deepEqual(calls, ["web", ["fixture", true], "feishu", ["fixture", false]]);
+  } finally {
+    await app.dispose();
+  }
 });

@@ -285,6 +285,19 @@ export interface ServiceSwitchResult {
   models: BridgeModel[];
 }
 
+export type RemoteConnectionStatus = {
+  ready: boolean;
+  projects: {id: string; name: string; path: string; enabled: boolean}[];
+  projectsLoading: boolean;
+  projectsError: boolean;
+  webState: string;
+  pair: {url: string; expiresAt: string} | null;
+  requests: {id: string; comparison: string; browserName: string; createdAt: string; expiresAt: string}[];
+  sessions: {id: string; browserName: string; expiresAt: string}[];
+  feishu: {state: string; qr: {url: string; expiresAt: string} | null; error: string; bound: boolean};
+  error: string;
+};
+
 declare global {
   interface Window {
     copilotBridge: {
@@ -379,6 +392,13 @@ declare global {
       launchChatGpt(): Promise<void>;
       restartChatGpt(): Promise<ProfileStatus>;
       getDiagnostics(): Promise<Diagnostics>;
+      remoteStatus(): Promise<RemoteConnectionStatus>;
+      openRemoteChannel(channel: "web" | "feishu", renew?: boolean): Promise<void>;
+      setRemoteProjectEnabled(id: string, enabled: boolean): Promise<void>;
+      approveRemotePair(id: string, approved: boolean): Promise<void>;
+      revokeRemoteBrowser(id?: string): Promise<void>;
+      reconnectRemoteFeishu(): Promise<void>;
+      unlinkRemoteFeishu(): Promise<void>;
       onChatGptStatus(handler: (status: ChatGptStatus) => void): () => void;
     };
   }
