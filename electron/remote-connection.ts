@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {readFile, rename, writeFile} from "node:fs/promises";
+import {readFile, rename, stat, writeFile} from "node:fs/promises";
 import {basename, join, normalize} from "node:path";
 import {z} from "zod";
 import type {HttpCloudClient} from "./cloud/http-cloud-client.js";
@@ -21,6 +21,30 @@ const legacyProjects = z.object({
   "local-projects": z.record(z.string(), z.object({name: z.string(), rootPaths: z.array(z.string())})).optional(),
   "electron-saved-workspace-roots": z.array(z.string()).optional(),
 });
+
+// Current desktops leave an obsolete JSON snapshot after migration. Never
+// merge it into the live index, even if the current project list is empty.
+async function readDesktopIndex(profile: string) {
+  const file = join(profile, ".codex-global-state.sqlite");
+  const exists = await stat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (exists) {
+    const {DatabaseSync} = await import("node:sqlite");
+    const db = new DatabaseSync(file, {readOnly: true});
+    try {
+      const keys = Object.keys(legacyProjects.shape);
+      const rows = db.prepare("SELECT key, value FROM settings WHERE scope = 'global' AND key IN ("
+        + keys.map(() => "?").join(",") + ")").all(...keys);
+      return legacyProjects.parse(Object.fromEntries(rows.map(row => [row.key, JSON.parse(String(row.value))])));
+    } finally {db.close();}
+  }
+  const raw = await readFile(join(profile, ".codex-global-state.json"), "utf8")
+    .catch((error: NodeJS.ErrnoException) => {if (error.code === "ENOENT") return "{}"; throw error;});
+  return legacyProjects.parse(JSON.parse(raw));
+}
+
 const settingsSchema = z.record(z.uuid(), preferences);
 const id = z.uuid();
 const request = z.object({id, comparison: z.string(), browserName: z.string(), createdAt: z.string(), expiresAt: z.string()});
@@ -194,9 +218,7 @@ export class RemoteConnection {
   }
 
   private async desktopProjects(profile: string) {
-    const raw = await readFile(join(profile, ".codex-global-state.json"), "utf8")
-      .catch((error: NodeJS.ErrnoException) => {if (error.code === "ENOENT") return "{}"; throw error;});
-    const state = legacyProjects.parse(JSON.parse(raw));
+    const state = await readDesktopIndex(profile);
     const hosts = state["app-server-project-id-by-legacy-project-id-by-host"] ?? {};
     const mapping = Object.entries(hosts).find(([host]) =>
       host.startsWith("local:") && matches(host.slice(6), profile))?.[1] ?? {};

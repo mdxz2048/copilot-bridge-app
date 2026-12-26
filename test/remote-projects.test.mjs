@@ -163,3 +163,22 @@ test('mobile choices are checked against the local catalog before starting a tur
   assert.equal(params.effort,'high');
   assert.deepEqual(params.input[1], {type:'image',url:command.image});
 });
+
+test('current SQLite sidebar takes precedence over stale JSON and unrelated scopes', async () => {
+  const {DatabaseSync} = await import('node:sqlite');
+  const home = await mkdtemp(join(tmpdir(), 'bridge-state-'));
+  try {
+    await writeFile(join(home, '.codex-global-state.json'), JSON.stringify({'electron-saved-workspace-roots':[home]}));
+    const db = new DatabaseSync(join(home, '.codex-global-state.sqlite'));
+    try {
+      db.exec('CREATE TABLE settings(scope TEXT, key TEXT, value TEXT)');
+      const add = db.prepare('INSERT INTO settings VALUES (?, ?, ?)');
+      add.run('global','local-projects',JSON.stringify({id:{name:'Current',rootPaths:[home]}}));
+      add.run('other','local-projects','{}');
+      add.run('global','unrelated','invalid json');
+      assert.equal((await RemoteConnection.prototype.desktopProjects(home)).legacy[0].name, 'Current');
+      db.exec("DELETE FROM settings WHERE scope='global'");
+      assert.deepEqual((await RemoteConnection.prototype.desktopProjects(home)).legacy, []);
+    } finally {db.close();}
+  } finally {await rm(home,{recursive:true,force:true});}
+});
