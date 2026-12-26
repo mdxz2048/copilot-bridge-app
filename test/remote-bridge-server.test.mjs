@@ -49,6 +49,27 @@ test("the ChatGPT picker selects an authorized model and unauthorized names are 
   }finally{await bridge.stop();}
 });
 
+test("strips implicit Codex reasoning effort for non-reasoning models while keeping explicit mode and reasoning models intact",async()=>{
+  const forwarded=[];
+  const client={getMe:async()=>({id:'fixture-user'}),listModels:async()=>({data:[
+    {id:'openai/gpt-6.1-sol',availability:'READY',capabilities:{tools:true,vision:true,streaming:true,reasoning:false,nativeResponses:true,responsesProfile:'openai',reasoningModes:['normal'],defaultReasoningMode:'normal'}},
+    {id:'openai/gpt-6.3-astra',availability:'READY',capabilities:{tools:true,vision:true,streaming:true,reasoning:true,nativeResponses:true,responsesProfile:'openai',reasoningModes:['normal','thinking','auto'],defaultReasoningMode:'auto'}},
+  ]}),createResponse:async(request)=>{forwarded.push(structuredClone(request));return {contentType:'application/json',response:Response.json({...responsePayload,model:request.model})};}};
+  const bridge=new RemoteBridgeServer(client,0,undefined,undefined,undefined,{getApiKey:async()=>'synthetic-local',getModel:async()=>'openai/gpt-6.1-sol',getReasoning:async()=>null});
+  try{
+    const status=await bridge.start();
+    const post=(body)=>fetch(status.endpoint+'/v1/responses',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer synthetic-local'},body:JSON.stringify({...body,input:'hi',stream:false})});
+    assert.equal((await post({model:'openai/gpt-6.1-sol',reasoning:{effort:'high'}})).status,200);
+    assert.equal(forwarded.at(-1).reasoning,undefined);
+    assert.equal((await post({model:'openai/gpt-6.1-sol',reasoning:{effort:'medium',summary:'auto'}})).status,200);
+    assert.deepEqual(forwarded.at(-1).reasoning,{summary:'auto'});
+    assert.equal((await post({model:'openai/gpt-6.1-sol',reasoning:{mode:'thinking',effort:'high'}})).status,200);
+    assert.deepEqual(forwarded.at(-1).reasoning,{mode:'thinking',effort:'high'});
+    assert.equal((await post({model:'openai/gpt-6.3-astra',reasoning:{effort:'high'}})).status,200);
+    assert.deepEqual(forwarded.at(-1).reasoning,{effort:'high'});
+  }finally{await bridge.stop();}
+});
+
 test("notifies settlement after a JSON response completes", async () => {
   const notifications = [];
   const client = new MockCloudClient()

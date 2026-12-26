@@ -372,7 +372,7 @@ export class RemoteBridgeServer {
     if(conversation.responsesProfile&&conversation.responsesProfile!==profile)throw new CloudError("VALIDATION_ERROR","Conversation protocol profile changed. Start a new conversation.",{httpStatus:409});
     if (conversation.reasoningMode && selectedMode && conversation.reasoningMode !== selectedMode) throw new CloudError("VALIDATION_ERROR", "Conversation reasoning mode changed. Start a new conversation.", { httpStatus: 409 });
     conversation.model = selectedModel;
-    conversation.reasoningMode = selectedMode ?? String(parsed.reasoning?.mode ?? "auto");
+    conversation.reasoningMode = selectedMode ?? (capabilities?.reasoning === false && parsed.reasoning?.mode === undefined ? "normal" : String(parsed.reasoning?.mode ?? "auto"));
     conversation.responsesProfile=profile;
     conversation.traceId = traceId;
     this.persistConversations();
@@ -403,10 +403,21 @@ export class RemoteBridgeServer {
       if(interrupted.length)this.gatewayOptions?.trace?.write("tool_recovery",traceId,{pendingCount:interrupted.length,status:"interrupted",reason:"new_user_instruction"});
       this.persistConversations();
     }
+    const stripImplicitEffort = !selectedMode && capabilities?.reasoning === false
+      && parsed.reasoning?.mode === undefined
+      && typeof parsed.reasoning?.effort === "string" && parsed.reasoning.effort !== "none";
+    const reasoning = selectedMode
+      ? { ...Object.fromEntries(Object.entries(parsed.reasoning ?? {}).filter(([key]) => key !== "effort")), mode: selectedMode }
+      : stripImplicitEffort
+        ? (() => {
+            const rest = Object.fromEntries(Object.entries(parsed.reasoning ?? {}).filter(([key]) => key !== "effort"));
+            return Object.keys(rest).length ? rest : undefined;
+          })()
+        : parsed.reasoning;
     const request: ResponseRequest = {
       ...parsed,
       model: selectedModel,
-      reasoning: selectedMode ? { ...Object.fromEntries(Object.entries(parsed.reasoning ?? {}).filter(([key]) => key !== "effort")), mode: selectedMode } : parsed.reasoning,
+      reasoning,
       previous_response_id: undefined,
       input: profile==="deepseek"?conversation.input.map(item => item.type === "custom_tool_call_output" && conversation.input.some(call => call.type === "function_call" && call.call_id === item.call_id) ? { ...item, type: "function_call_output" as const } : item):conversation.input,
       tools: parsed.tools ?? conversation.tools,
