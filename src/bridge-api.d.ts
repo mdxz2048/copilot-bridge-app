@@ -290,6 +290,7 @@ export type RemoteConnectionStatus = {
   projects: {id: string; name: string; path: string; enabled: boolean}[];
   preview: boolean;
   profilePath?: string;
+  restarting: boolean;
   connectionIssue: string;
   projectsLoading: boolean;
   projectsError: boolean;

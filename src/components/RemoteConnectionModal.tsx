@@ -30,7 +30,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
     async function load() {
       const current = version.current;
       try {
-        if (actionPending.current) return;
+        if (actionPending.current && !channel) return;
         const next = await api.remoteStatus();
         if (!disposed && current === version.current) {
           setStatus(next);
@@ -44,7 +44,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
     }
     void load();
     return () => {disposed = true; clearTimeout(timer);};
-  }, [api]);
+  }, [api, channel]);
 
   async function act(action: () => Promise<unknown>) {
     if (actionPending.current) return;
@@ -60,6 +60,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
       setIssue((error instanceof Error ? error.message : "操作失败，请重试。")
         .replace(/^Error invoking remote method '[^']+': Error: /, ""));
     } finally {
+      version.current++;
       actionPending.current = false;
       setBusy(false);
     }
@@ -95,7 +96,8 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
     {loadIssue && <p role="alert" className="remote-error">{loadIssue}</p>}
     {issue && <p role="alert" className="remote-error">{issue}</p>}
     {status?.error && <p role="alert" className="remote-error">{status.error}</p>}
-    {channel && !prepared && busy && <p role="status" className="remote-note">正在准备扫码…</p>}
+    {channel && status?.restarting && <p role="status" className="remote-note">正在重启 ChatGPT，连接后会自动同步项目…</p>}
+    {channel && !status?.restarting && !prepared && busy && <p role="status" className="remote-note">正在准备扫码，必要时会自动重启 ChatGPT…</p>}
     {channel && !prepared && issue && <button className="remote-secondary" disabled={busy} onClick={() => open(channel, true)}>重试</button>}
     {channel && prepared && status && <>
       {channel === "web" ? <section aria-label="网页连接">
@@ -130,12 +132,9 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
         {status.profilePath && <p className="remote-note" style={{overflowWrap: "anywhere"}}>
           {status.preview ? "本地预览" : "当前 Codex 目录"} · {status.profilePath}
         </p>}
-        {!status.ready && <>
-          <p role="status" className="remote-note">{status.connectionIssue || "正在连接 ChatGPT…"} 连接后可更改授权。</p>
-          <button type="button" className="remote-secondary" disabled={busy} onClick={() => {
-            if (window.confirm("请先保存工作。现在重启 ChatGPT 以连接 Codex 吗？")) void act(() => api.restartChatGpt());
-          }}>重启并连接 ChatGPT</button>
-        </>}
+        {!status.ready && !status.restarting && <p role="status" className="remote-note">
+          {status.connectionIssue || "正在连接 ChatGPT…"} 连接后可更改授权。
+        </p>}
         {status.projects.length ? <div className="remote-checklist">
           {status.projects.map(project => <label className="remote-project" key={project.id} title={project.path}>
             <input type="checkbox" checked={project.enabled} disabled={busy || status.preview}

@@ -67,6 +67,7 @@ const ok = z.object({ok: z.literal(true)});
 const envName = "CODEX_CLI_PATH";
 const matches = (a: string, b: string) => normalize(a).toLowerCase() === normalize(b).toLowerCase();
 
+type Restart = (stillNeeded: () => boolean) => Promise<unknown>;
 type Options = {
   codexHome?: string;
   file: string; shim: string; cloud: HttpCloudClient; vault: WindowsCredentialManager;
@@ -76,6 +77,9 @@ type Options = {
 
 export class RemoteConnection {
   private connectionIssue = "";
+  private restartTask: Promise<void> | null = null;
+  private restartIssue = "";
+  private notification: Promise<unknown> = Promise.resolve();
   private readonly options: Options;
   private readonly codex: RemoteCodex;
   private readonly feishu: RemoteFeishu;
@@ -133,6 +137,7 @@ export class RemoteConnection {
     if (this.account === user) return;
     this.generation++;
     this.account = user;
+    this.restartIssue = "";
     this.connectionIssue = "";
     this.codex.disconnect();
     this.feishu.setAccount(user);
@@ -273,7 +278,9 @@ export class RemoteConnection {
     return {
       ready: this.codex.ready,
       profilePath: this.codex.profile ?? this.options.codexHome,
-      connectionIssue: this.codex.ready ? "" : this.connectionIssue,
+      restarting: !this.codex.ready && !!this.restartTask,
+      connectionIssue: this.codex.ready ? "" : this.restartIssue || (this.launchUntil > Date.now()
+        ? "正在连接 ChatGPT…" : this.connectionIssue),
       preview: !this.codex.ready || !this.catalogLive,
       projects: this.projectChoices().map(({id, name, path, enabled}) => ({id, name, path, enabled})),
       projectsLoading: Boolean(this.refreshProjects)
@@ -307,7 +314,31 @@ export class RemoteConnection {
     }
     this.launcherConfigured = true;
     // A busy window can delay the broadcast after the registry write has already succeeded.
-    void this.codex.shim("--bridge-notify").catch(() => {});
+    this.notification = this.codex.shim("--bridge-notify").catch(() => {});
+  }
+
+  // Only a local channel open may restart ChatGPT. Polls and QR renewals never do.
+  private async ensureConnected(restart: Restart) {
+    if (this.codex.ready || this.restartTask || this.launchUntil > Date.now()) return;
+    const generation = this.generation;
+    const current = () => !this.closed && generation === this.generation
+      && this.account === this.options.cloud.getCachedUserId();
+    this.restartIssue = "";
+    try {await this.codex.connect(); return;} catch { /* No live runtime yet. */ }
+    if (!current() || this.codex.ready || this.launchUntil > Date.now()) return;
+    const needed = () => current() && !this.codex.ready;
+    this.restartTask = (async () => {
+      try {
+        await this.notification;
+        if (!needed()) return;
+        await restart(needed);
+        if (needed()) this.launchUntil = Date.now() + 50_000;
+      } catch (error) {
+        if (needed()) this.restartIssue = error instanceof Error ? error.message : "ChatGPT 重启失败，请重新打开远程连接。";
+      } finally {
+        this.restartTask = null;
+      }
+    })();
   }
 
   setProjectEnabled(projectId: string, enabled: boolean) {
@@ -330,15 +361,22 @@ export class RemoteConnection {
     });
   }
 
-  openChannel(channel: "web" | "feishu", renew: boolean) {
+  openChannel(channel: "web" | "feishu", renew: boolean, restart: Restart) {
     return this.mutate(async () => {
-      this.requireAccount();
+      const account = this.requireAccount();
+      const generation = this.generation;
+      const active = () => !this.closed && this.account === account && this.options.cloud.getCachedUserId() === account
+        && this.generation === generation;
       await this.prepareCodex();
+      if (!active()) throw Error("远程连接账号已变化。");
+      if (!renew) await this.ensureConnected(restart);
+      if (!active()) throw Error("远程连接账号已变化。");
       this.panelUntil = Date.now() + 10_000;
       if (channel === "feishu") return this.feishu.begin();
       if (!renew && (this.requests.some(item => Date.parse(item.expiresAt) > Date.now()) ||
         (this.pair && Date.parse(this.pair.expiresAt) > Date.now()))) return;
       const pair = await this.options.cloud.remoteWorkspace("pair", pairSchema, {});
+      if (!active()) throw Error("远程连接账号已变化。");
       const url = new URL(pair.url);
       const safeOrigin = this.options.siteOrigin ?? "";
       if (url.origin !== safeOrigin || url.pathname !== "/remote" || !/^#pair=[\w-]{43}$/.test(url.hash))
@@ -431,11 +469,11 @@ export class RemoteConnection {
         this.connectionIssue = "";
       } catch (error) {
         this.connectionIssue = error instanceof Error && error.message === "无法建立本机 Codex 连接。"
-          ? "检测到 Codex，但连接失败。请保存工作后重启 ChatGPT。"
-          : "尚未检测到联动进程。请打开 ChatGPT，若已打开，请保存工作后重启。";
+          ? "检测到 Codex，但连接失败。请重新打开远程连接重试。"
+          : "暂未连接到 ChatGPT，请重新打开远程连接重试。";
       }
     } else if (!canConnect && this.codex.ready) this.codex.disconnect();
-    if (this.codex.ready) this.launchUntil = 0;
+    if (this.codex.ready) {this.launchUntil = 0; this.restartIssue = "";}
     if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;
     this.updateProjectChoices();
     if (!online && !panel) return;
@@ -461,7 +499,7 @@ export class RemoteConnection {
 
   private launchStatus(): RemoteLaunchStatus {
     if (!this.launcherConfigured || this.codex.ready) return null;
-    if (this.launchUntil > Date.now()) return "starting";
+    if (this.restartTask || this.launchUntil > Date.now()) return "starting";
     return this.launchUntil === 0 ? "available" : "failed";
   }
 
@@ -470,7 +508,7 @@ export class RemoteConnection {
     if (!allowed()) throw Error("远程连接已关闭。");
     if (!registry || !matches(registry, this.options.shim)) throw Error("请先在电脑上完成远程连接配置。");
     if (this.codex.ready) return {starting: false};
-    if (this.launchUntil > Date.now()) return {starting: true};
+    if (this.restartTask || this.launchUntil > Date.now()) return {starting: true};
     const generation = this.generation;
     this.launchUntil = Date.now() + 50_000;
     void this.options.launchChatGpt().catch(() => {

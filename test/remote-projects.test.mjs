@@ -182,3 +182,81 @@ test('current SQLite sidebar takes precedence over stale JSON and unrelated scop
     } finally {db.close();}
   } finally {await rm(home,{recursive:true,force:true});}
 });
+
+async function disconnectedBridge(t) {
+  const folder = await mkdtemp(join(tmpdir(), 'bridge-open-'));
+  const account = randomUUID();
+  const siteOrigin = 'https://remote.example';
+  const bridge = new RemoteConnection({
+    siteOrigin, file: join(folder,'remote.json'), shim: 'fixture',
+    cloud: {
+      getCachedUserId: () => account,
+      remoteWorkspace: async path => path === 'poll' ? {commands: []} : {
+        url: siteOrigin + '/remote#pair=' + 'a'.repeat(43),
+        expiresAt: new Date(Date.now()+240000).toISOString(),
+      },
+    },
+    vault: {read: async () => null},
+    launchChatGpt: async () => {},
+  });
+  bridge.environment = {read: async () => 'fixture'};
+  bridge.codex = {ready:false, profile:null, connectionVersion:0, disconnect(){},
+    async connect(){throw Error('offline');}};
+  bridge.feishu.begin = async () => {};
+  t.after(async () => {bridge.close(); await rm(folder,{recursive:true,force:true});});
+  await bridge.status();
+  return bridge;
+}
+
+test('opening a channel attaches to an existing runtime without restarting', async t => {
+  const bridge = await disconnectedBridge(t);
+  bridge.codex.connect = async () => {bridge.codex.ready = true;};
+  const restart = t.mock.fn();
+  await bridge.openChannel('web',false,restart);
+  assert.equal((await bridge.status()).ready,true);
+  assert.equal(restart.mock.callCount(),0);
+});
+
+test('one restart across channel switches, QR renewal and reconnect polling', async t => {
+  const bridge = await disconnectedBridge(t);
+  const gate = Promise.withResolvers();
+  const restart = t.mock.fn(() => gate.promise);
+  await bridge.poll();
+  await bridge.openChannel('web',true,restart);
+  assert.equal(restart.mock.callCount(),0);
+  await bridge.openChannel('web',false,restart);
+  const status = await bridge.status();
+  assert.ok(status.pair);
+  assert.equal(status.restarting,true);
+  await bridge.openChannel('feishu',false,restart);
+  await bridge.poll();
+  gate.resolve();
+  await bridge.restartTask;
+  assert.equal((await bridge.status()).restarting,false);
+  await bridge.openChannel('web',false,restart);
+  assert.equal(restart.mock.callCount(),1);
+});
+
+test('restart errors leave pairing available and do not cause automatic retries', async t => {
+  const bridge = await disconnectedBridge(t);
+  const restart = t.mock.fn(async () => {throw Error('启动失败');});
+  await bridge.openChannel('web',false,restart);
+  await bridge.poll();
+  const status = await bridge.status();
+  assert.ok(status.pair);
+  assert.equal(status.connectionIssue,'启动失败');
+  assert.equal(status.restarting,false);
+  assert.equal(restart.mock.callCount(),1);
+});
+
+test('account changes cancel a restart waiting for the environment broadcast', async t => {
+  const bridge = await disconnectedBridge(t);
+  const gate = Promise.withResolvers();
+  bridge.notification = gate.promise;
+  const restart = t.mock.fn();
+  await bridge.openChannel('feishu',false,restart);
+  bridge.options.cloud.getCachedUserId = () => null;
+  gate.resolve();
+  await bridge.restartTask;
+  assert.equal(restart.mock.callCount(),0);
+});

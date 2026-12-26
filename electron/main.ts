@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { BridgeManager } from "./bridge-manager.js";
 import { ChatGptManager, type ChatGptStatus } from "./chatgpt-manager.js";
-import { type ProfileId } from "./profile-store.js";
+import { type ProfileId, type ProfileStatus } from "./profile-store.js";
 import { GatewayProfileStore } from "./gateway-profile-store.js";
 import { cloudActivationModel, syncModelCatalog } from "./model-catalog.js";
 import { SettingsStore, type AppSettings } from "./settings-store.js";
@@ -523,12 +523,36 @@ app.whenReady().then(async () => {
     });
   }
   ipcMain.handle("profile:status", () => profileStore.getStatus());
+  const prepareOfficialConnection=() => prepareOfficialClientConnection({
+    getProfile:()=>profileStore.getStatus(),
+    startBridge:async()=>{
+      await prepareBridgeEnvironment();
+      const settings=await settingsStore.read();requireCloudMode(settings);
+      const status=await bridgeManager.start(settings);
+      broadcast("bridge:status",status);refreshTray();return status;
+    },
+  });
+  let restarting: Promise<ProfileStatus> | undefined;
+  function restartOfficial(stillNeeded = () => true) {
+    restarting ??= restartOfficialClientForProfile({
+      prepare: prepareOfficialConnection,
+      restart: async () => {
+        if (!stillNeeded()) throw Error("已取消本次远程连接重启。");
+        await chatGptManager.restart();
+      },
+      acknowledge: () => profileStore.acknowledgeRestart(),
+    }).then(status => {
+      broadcast("profile:status", status);
+      return status;
+    }).finally(() => {restarting = undefined;});
+    return restarting;
+  }
   remoteConnection.start();
   app.once("before-quit", () => remoteConnection.close());
   ipcMain.handle("remote:status", () => remoteConnection.status());
   ipcMain.handle("remote:open", (_event, channel: unknown, renew: unknown) => {
     if (channel !== "web" && channel !== "feishu") throw Error("请选择网页或飞书。");
-    return remoteConnection.openChannel(channel, renew === true);
+    return remoteConnection.openChannel(channel, renew === true, restartOfficial);
   });
   ipcMain.handle("remote:project-enabled", (_event, id: string, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw Error("项目状态无效。");
@@ -589,21 +613,8 @@ ipcMain.handle('update:status', () => updater.status);
       ? { state: "NOT_INSTALLED", message: "已取消安装包下载。商店安装不受影响，完成后会自动检测。" }
       : { state: "INSTALLING", step: "INSTALLING", message: "Windows 正在完成安装，请稍候；关闭此窗口不会中止系统安装。" });
   });
-  const prepareOfficialConnection=() => prepareOfficialClientConnection({
-    getProfile:()=>profileStore.getStatus(),
-    startBridge:async()=>{
-      await prepareBridgeEnvironment();
-      const settings=await settingsStore.read();requireCloudMode(settings);
-      const status=await bridgeManager.start(settings);
-      broadcast("bridge:status",status);refreshTray();return status;
-    },
-  });
   ipcMain.handle("chatgpt:launch", async () => {await prepareOfficialConnection();await chatGptManager.launch();});
-  ipcMain.handle("chatgpt:restart", async () => {
-    const status = await restartOfficialClientForProfile({prepare:prepareOfficialConnection,restart:()=>chatGptManager.restart(),acknowledge:()=>profileStore.acknowledgeRestart()});
-    broadcast("profile:status", status);
-    return status;
-  });
+  ipcMain.handle("chatgpt:restart", () => restartOfficial());
   ipcMain.handle("diagnostics:get", async () => ({
     appVersion: app.getVersion(),
     bridge: bridgeManager.getStatus(),
