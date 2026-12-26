@@ -12,6 +12,12 @@ const projectSchema = z.object({id: z.uuid(), name: z.string(), path: z.string()
   codexId: z.string().optional(), roots: z.array(z.string()).optional(), enabled: z.boolean().default(true)});
 const preferences = z.object({projects: z.array(projectSchema), web: z.boolean()});
 const legacyProjects = z.object({
+  "app-server-project-id-by-legacy-project-id-by-host": z.record(z.string(), z.record(z.string(), z.string())).optional(),
+  "thread-project-assignments": z.record(z.string(), z.object({
+    projectKind: z.string(), projectId: z.string().nullish(),
+  })).optional(),
+  "projectless-thread-ids": z.array(z.string()).optional(),
+  "project-order": z.array(z.string()).optional(),
   "local-projects": z.record(z.string(), z.object({name: z.string(), rootPaths: z.array(z.string())})).optional(),
   "electron-saved-workspace-roots": z.array(z.string()).optional(),
 });
@@ -35,12 +41,14 @@ const envName = "CODEX_CLI_PATH";
 const matches = (a: string, b: string) => normalize(a).toLowerCase() === normalize(b).toLowerCase();
 
 type Options = {
+  codexHome?: string;
   file: string; shim: string; cloud: HttpCloudClient; vault: WindowsCredentialManager;
   siteOrigin: string | null;
   launchChatGpt: () => Promise<void>;
 };
 
 export class RemoteConnection {
+  private connectionIssue = "";
   private readonly options: Options;
   private readonly codex: RemoteCodex;
   private readonly feishu: RemoteFeishu;
@@ -64,6 +72,7 @@ export class RemoteConnection {
   private launchUntil = 0;
   private catalog: RemoteProject[] = [];
   private catalogProfile = "";
+  private catalogLive = false;
   private catalogConnection = -1;
   private catalogUntil = 0;
   private catalogFailed = false;
@@ -97,6 +106,7 @@ export class RemoteConnection {
     if (this.account === user) return;
     this.generation++;
     this.account = user;
+    this.connectionIssue = "";
     this.codex.disconnect();
     this.feishu.setAccount(user);
     this.requests = [];
@@ -113,12 +123,12 @@ export class RemoteConnection {
   }
 
   private available() {
-    return this.projectChoices().filter(project => project.enabled);
+    return this.codex.ready && this.catalogLive ? this.projectChoices().filter(project => project.enabled) : [];
   }
 
   private projectChoices() {
-    const profile = this.codex.profile;
-    if (!this.account || !this.codex.ready || !profile || this.catalogConnection !== this.codex.connectionVersion
+    const profile = this.codex.profile ?? this.options.codexHome;
+    if (!this.account || !profile || this.catalogConnection !== this.codex.connectionVersion
       || !matches(this.catalogProfile, profile)) return [];
     const saved = this.preferences.projects.filter(project => matches(project.profile, profile));
     return this.catalog.map(project => {
@@ -131,18 +141,24 @@ export class RemoteConnection {
   }
 
   private updateProjectChoices() {
-    const profile = this.codex.profile;
+    const profile = this.codex.profile ?? this.options.codexHome;
     const connection = this.codex.connectionVersion;
-    if (!profile || !this.codex.ready) {this.catalogUntil = 0; return;}
+    const live = this.codex.ready;
+    if (!profile || (!live && this.panelUntil <= Date.now())) {this.catalogUntil = 0; return;}
     if (this.refreshProjects || (matches(this.catalogProfile, profile) && this.catalogConnection === connection
-      && this.catalogUntil > Date.now())) return;
+      && this.catalogLive === live && this.catalogUntil > Date.now())) return;
     const generation = this.generation;
+    const stale = () => generation !== this.generation || this.codex.ready !== live
+      || (this.codex.profile ?? this.options.codexHome) !== profile || this.codex.connectionVersion !== connection;
     this.refreshProjects = (async () => {
-      const candidates = await this.codex.listProjects() ?? await this.readLegacyProjects(profile);
+      const projects = live ? await this.codex.listProjects() : null;
+      const {legacy, order, assignments} = await this.desktopProjects(profile);
+      const candidates = projects?.slice().sort((a, b) =>
+        (order.get(a.id ?? "") ?? Infinity) - (order.get(b.id ?? "") ?? Infinity)) ?? legacy;
       const resolved = await Promise.all(candidates.map(async candidate => ({...candidate,
         paths: [...new Set((await Promise.all(candidate.paths.map(path => resolveProject(path).catch(() => null))))
           .filter((path): path is string => path !== null))]})));
-      if (generation !== this.generation || this.codex.profile !== profile || this.codex.connectionVersion !== connection) return;
+      if (stale()) return;
       const previous = matches(this.catalogProfile, profile) ? this.catalog : [];
       const saved = this.preferences.projects.filter(project => matches(project.profile, profile));
       const pathCounts = new Map<string, number>();
@@ -155,16 +171,18 @@ export class RemoteConnection {
           ?? saved.find(project => !project.codexId && candidate.paths.length === 1 && pathCounts.get(path) === 1 && matches(project.path, path))
           ?? previous.find(project => candidate.id ? project.codexId === candidate.id : !project.codexId && matches(project.path, path));
         return [{id: stored?.id ?? randomUUID(), name: (candidate.name.trim() || basename(path)).slice(0, 120),
-          path, profile, codexId: candidate.id, roots: candidate.paths,
+          path, profile, codexId: candidate.id, roots: candidate.paths, assignments: projects ? assignments : undefined,
           unassignedRoots: candidate.paths.filter(root => pathCounts.get(root) === 1)}];
       });
+      this.catalogLive = live;
       this.catalogProfile = profile;
       this.catalogConnection = connection;
       this.catalogFailed = false;
       this.catalogUntil = Date.now() + 6_000;
     })().catch(() => {
-      if (generation !== this.generation || this.codex.profile !== profile || this.codex.connectionVersion !== connection) return;
+      if (stale()) return;
       this.catalog = [];
+      this.catalogLive = live;
       this.catalogProfile = profile;
       this.catalogConnection = connection;
       this.catalogFailed = true;
@@ -172,14 +190,30 @@ export class RemoteConnection {
     }).finally(() => {this.refreshProjects = null;});
   }
 
-  private async readLegacyProjects(profile: string) {
+  private async desktopProjects(profile: string) {
     const raw = await readFile(join(profile, ".codex-global-state.json"), "utf8")
       .catch((error: NodeJS.ErrnoException) => {if (error.code === "ENOENT") return "{}"; throw error;});
     const state = legacyProjects.parse(JSON.parse(raw));
-    if (state["local-projects"]) return Object.values(state["local-projects"]).map(project => ({
-      id: undefined, name: project.name, paths: project.rootPaths,
-    }));
-    return (state["electron-saved-workspace-roots"] ?? []).map(path => ({id: undefined, name: "", paths: [path]}));
+    const hosts = state["app-server-project-id-by-legacy-project-id-by-host"] ?? {};
+    const mapping = Object.entries(hosts).find(([host]) =>
+      host.startsWith("local:") && matches(host.slice(6), profile))?.[1] ?? {};
+    const order = new Map<string, number>();
+    for (const [index, id] of (state["project-order"] ?? []).entries()) {
+      order.set(id, index);
+      if (mapping[id]) order.set(mapping[id], index);
+    }
+    const assignments = new Map<string, string | null>();
+    for (const [id, item] of Object.entries(state["thread-project-assignments"] ?? {})) {
+      assignments.set(id, item.projectKind === "local" && item.projectId
+        ? mapping[item.projectId] ?? item.projectId : null);
+    }
+    for (const id of state["projectless-thread-ids"] ?? []) assignments.set(id, null);
+    const local = Object.entries(state["local-projects"] ?? {});
+    const legacy = local.length
+      ? local.sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity))
+        .map(([, project]) => ({id: undefined, name: project.name, paths: project.rootPaths}))
+      : (state["electron-saved-workspace-roots"] ?? []).map(path => ({id: undefined, name: "", paths: [path]}));
+    return {legacy, order, assignments};
   }
 
   private async save() {
@@ -213,10 +247,13 @@ export class RemoteConnection {
     this.updateProjectChoices();
     return {
       ready: this.codex.ready,
+      profilePath: this.codex.profile ?? this.options.codexHome,
+      connectionIssue: this.codex.ready ? "" : this.connectionIssue,
+      preview: !this.codex.ready || !this.catalogLive,
       projects: this.projectChoices().map(({id, name, path, enabled}) => ({id, name, path, enabled})),
-      projectsLoading: this.codex.ready && Boolean(this.refreshProjects)
+      projectsLoading: Boolean(this.refreshProjects)
         && (this.catalogConnection !== this.codex.connectionVersion || this.catalog.length === 0),
-      projectsError: this.codex.ready && this.catalogConnection === this.codex.connectionVersion && this.catalogFailed,
+      projectsError: this.catalogConnection === this.codex.connectionVersion && this.catalogFailed,
       webState: this.webState,
       pair: this.pair && Date.parse(this.pair.expiresAt) > Date.now() ? this.pair : null,
       requests: this.requests.filter(item => Date.parse(item.expiresAt) > Date.now()),
@@ -251,6 +288,7 @@ export class RemoteConnection {
   setProjectEnabled(projectId: string, enabled: boolean) {
     return this.mutate(async () => {
       this.requireAccount();
+      if (!this.codex.ready || !this.catalogLive) throw Error("请等待 ChatGPT 连接后再修改权限。");
       const selected = this.projectChoices().find(project => project.id === id.parse(projectId));
       if (!selected) throw Error("找不到这个项目，请刷新列表。");
       if (selected.enabled === enabled) return;
@@ -261,7 +299,7 @@ export class RemoteConnection {
         if (await resolveProject(selected.path) !== selected.path) throw Error("项目目录已变更，请重新选择。");
       }
       const previous = preferences.projects;
-      const {unassignedRoots: _unassignedRoots, ...grant} = selected;
+      const {unassignedRoots: _unassignedRoots, assignments: _assignments, ...grant} = selected;
       preferences.projects = [...previous.filter(project => project.id !== selected.id), {...grant, enabled}];
       try {await this.save();} catch (error) {preferences.projects = previous; throw error;}
     });
@@ -363,7 +401,14 @@ export class RemoteConnection {
     const canConnect = Boolean(registry && matches(registry, this.options.shim));
     this.launcherConfigured = canConnect;
     if (canConnect && !this.codex.ready) {
-      try {await this.codex.connect();} catch {}
+      try {
+        await this.codex.connect();
+        this.connectionIssue = "";
+      } catch (error) {
+        this.connectionIssue = error instanceof Error && error.message === "无法建立本机 Codex 连接。"
+          ? "检测到 Codex，但连接失败。请保存工作后重启 ChatGPT。"
+          : "尚未检测到联动进程。请打开 ChatGPT，若已打开，请保存工作后重启。";
+      }
     } else if (!canConnect && this.codex.ready) this.codex.disconnect();
     if (this.codex.ready) this.launchUntil = 0;
     if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;

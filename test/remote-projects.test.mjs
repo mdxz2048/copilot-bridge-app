@@ -70,3 +70,65 @@ test('an unassigned legacy thread is visible only under a unique project root', 
   assert.equal(codex.ownsThread(project, {}, root), false);
   assert.equal(codex.ownsThread({...project, unassignedRoots: [root]}, {}, root), true);
 });
+
+test('offline preview follows desktop order and cannot grant or publish access', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'bridge-preview-')));
+  const account = randomUUID();
+  const bridge = new RemoteConnection({file: join(home, 'permissions.json'), codexHome: home,
+    shim: 'fixture', cloud: {getCachedUserId: () => account}, vault: {read: async () => null},
+    siteOrigin: null, launchChatGpt: async () => {}});
+  try {
+    const rootPaths = [home];
+    await writeFile(join(home, '.codex-global-state.json'), JSON.stringify({
+      'project-order': ['b', 'a'], 'local-projects': {a: {name: 'A', rootPaths}, b: {name: 'B', rootPaths}},
+    }));
+    await bridge.status();
+    await bridge.refreshProjects;
+    const state = await bridge.status();
+    assert.equal(state.preview, true);
+    assert.deepEqual(state.projects.map(item => item.name), ['B', 'A']);
+    assert.deepEqual(bridge.available(), []);
+    await assert.rejects(bridge.setProjectEnabled(state.projects[0].id, true), /ChatGPT/);
+  } finally {
+    bridge.close();
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
+test('thread list asks for all providers and still checks the project', async () => {
+  const path = await realpath(tmpdir());
+  const codex = new RemoteCodex('');
+  codex.runtime = {profile: path};
+  codex.rpc = async (method, params) => {
+    assert.equal(method, 'thread/list');
+    assert.deepEqual(params.modelProviders, []);
+    return {data: ['openai', 'copilot_bridge_desktop', 'excluded'].map(name => ({
+      id: randomUUID(), cwd: path, name, projectId: name === 'excluded' ? 'different' : 'same',
+    }))};
+  };
+  const rows = await codex.perform({path, profile: path, codexId: 'same'}, {kind: 'threads'}, () => true);
+  assert.deepEqual(rows.map(row => row.title), ['openai', 'copilot_bridge_desktop']);
+});
+
+test('legacy sidebar membership excludes projectless and differently assigned threads', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'bridge-mapping-')));
+  try {
+    await writeFile(join(home, '.codex-global-state.json'), JSON.stringify({
+      'project-order': ['oldB', 'oldA'],
+      'app-server-project-id-by-legacy-project-id-by-host': {['local:' + home]: {oldA: 'a', oldB: 'b'}},
+      'thread-project-assignments': {one: {projectKind: 'local', projectId: 'oldA'}},
+      'projectless-thread-ids': ['two'],
+    }));
+    const {order, assignments} = await RemoteConnection.prototype.desktopProjects(home);
+    assert.equal(order.get('b'), 0);
+    assert.equal(order.get('a'), 1);
+    const codex = new RemoteCodex('');
+    const project = {path: home, codexId: 'a', assignments, unassignedRoots: [home]};
+    assert.equal(codex.ownsThread(project, {id: 'one'}, home), true);
+    assert.equal(codex.ownsThread({...project, codexId: 'b'}, {id: 'one'}, home), false);
+    assert.equal(codex.ownsThread(project, {id: 'two'}, home), false);
+    assert.equal(codex.ownsThread(project, {id: 'one'}, 'outside'), false);
+  } finally {
+    await rm(home, {recursive: true, force: true});
+  }
+});

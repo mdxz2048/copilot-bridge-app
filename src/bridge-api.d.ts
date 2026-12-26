@@ -288,6 +288,9 @@ export interface ServiceSwitchResult {
 export type RemoteConnectionStatus = {
   ready: boolean;
   projects: {id: string; name: string; path: string; enabled: boolean}[];
+  preview: boolean;
+  profilePath?: string;
+  connectionIssue: string;
   projectsLoading: boolean;
   projectsError: boolean;
   webState: string;

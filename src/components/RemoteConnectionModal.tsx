@@ -113,6 +113,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
             {status.sessions.length ? "添加手机" : "重新生成二维码"}
           </button>
         </div>}
+        <p className="remote-note">在同一浏览器分别扫码授权，即可在网页顶部切换同账号的电脑。</p>
         {status.webState === "failed" && <p role="status" className="remote-note">远程服务连接失败，正在重试。</p>}
       </section> : <section aria-label="飞书连接">
         {status.feishu.qr ? qr(status.feishu.qr, "使用飞书扫一扫") : <div className="remote-row">
@@ -126,17 +127,25 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
       {(channel === "web" || status.feishu.qr || status.feishu.bound) && <section className="remote-projects" aria-label="允许远程控制的项目">
         <strong>允许远程控制的项目</strong>
         <p className="remote-note">项目同步自当前 ChatGPT。勾选后可在网页和飞书使用，取消勾选即收回权限。</p>
-        {!status.ready && <p role="status" className="remote-note">等待 ChatGPT 连接后同步项目。请在电脑上打开 ChatGPT；如果已经打开，请完全退出后重新打开。</p>}
+        {status.profilePath && <p className="remote-note" style={{overflowWrap: "anywhere"}}>
+          {status.preview ? "本地预览" : "当前 Codex 目录"} · {status.profilePath}
+        </p>}
+        {!status.ready && <>
+          <p role="status" className="remote-note">{status.connectionIssue || "正在连接 ChatGPT…"} 连接后可更改授权。</p>
+          <button type="button" className="remote-secondary" disabled={busy} onClick={() => {
+            if (window.confirm("请先保存工作。现在重启 ChatGPT 以连接 Codex 吗？")) void act(() => api.restartChatGpt());
+          }}>重启并连接 ChatGPT</button>
+        </>}
         {status.projects.length ? <div className="remote-checklist">
           {status.projects.map(project => <label className="remote-project" key={project.id} title={project.path}>
-            <input type="checkbox" checked={project.enabled} disabled={busy}
+            <input type="checkbox" checked={project.enabled} disabled={busy || status.preview}
               onChange={event => {
                 const enabled = event.currentTarget.checked;
                 void act(() => api.setRemoteProjectEnabled(project.id, enabled));
               }} />
             <span>{project.name}</span>
           </label>)}
-        </div> : status.ready && <p role="status" className="remote-note">
+        </div> : (status.ready || status.projectsError) && <p role="status" className="remote-note">
           {status.projectsError ? "暂时无法同步 ChatGPT 项目，正在重试。"
             : status.projectsLoading ? "正在同步 ChatGPT 项目…" : "当前 ChatGPT 没有可远程使用的本地项目。"}
         </p>}

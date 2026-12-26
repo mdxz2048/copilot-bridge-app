@@ -122,6 +122,7 @@ const cloudClient = new HttpCloudClient({
 });
 directBridge?.configure(cloudClient.networkRequest.bind(cloudClient));
 const remoteConnection = new RemoteConnection({
+  codexHome: effectiveCodexHome,
   file: join(app.getPath("userData"), "remote-connection.json"),
   shim: app.isPackaged ? join(process.resourcesPath, "codex-shim.exe")
     : join(app.getAppPath(), "tools", "codex-shim", "codex-shim.exe"),

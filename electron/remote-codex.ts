@@ -22,7 +22,7 @@ const turnsPage = z.object({data: z.array(turnSchema)});
 type CodexThread = z.infer<typeof threadSchema>;
 type Line = {id: string; role: "user" | "assistant"; text: string};
 export type RemoteProject = {id: string; name: string; path: string; profile: string; codexId?: string;
-  roots?: string[]; unassignedRoots?: string[]};
+  roots?: string[]; unassignedRoots?: string[]; assignments?: Map<string, string | null>};
 export type CodexProject = {id?: string; name: string; paths: string[]};
 const projectPage = z.object({data: z.array(z.object({id: z.string(), name: z.string(),
   roots: z.array(z.object({path: z.string()}))})), nextCursor: z.string().nullish()});
@@ -42,7 +42,9 @@ export async function resolveProject(path: string) {
 }
 
 function samePath(a: string, b: string) {
-  return normalize(a) === normalize(b);
+  return process.platform === "win32"
+    ? normalize(a).toLowerCase() === normalize(b).toLowerCase()
+    : normalize(a) === normalize(b);
 }
 
 export class RemoteCodex {
@@ -98,11 +100,12 @@ export class RemoteCodex {
         socket.once("error", reject);
         socket.once("close", () => reject(Error("本机 Codex 已断开。")));
       });
-      await this.rpc("initialize", {clientInfo: {name: "copilot-bridge-remote", version: "0.1.0"},
+      const initialized = await this.rpc("initialize", {clientInfo: {name: "copilot-bridge-remote", version: "0.1.0"},
         capabilities: {experimentalApi: true}});
       if (generation !== this.generation) throw Error("Codex 联动已暂停。");
       socket.send(JSON.stringify({jsonrpc: "2.0", method: "initialized"}));
-      this.runtime = runtime;
+      const {codexHome} = z.object({codexHome: z.string().refine(isAbsolute).optional()}).parse(initialized);
+      this.runtime = {...runtime, profile: codexHome ?? runtime.profile};
     } catch {
       if (this.socket === socket) this.disconnect();
       throw Error("无法建立本机 Codex 连接。");
@@ -227,7 +230,9 @@ export class RemoteCodex {
 
   private ownsThread(project: RemoteProject, thread: CodexThread, cwd: string) {
     if (thread.projectId && project.codexId !== thread.projectId) return false;
-    const roots = thread.projectId ? project.roots : project.unassignedRoots;
+    const assigned = project.assignments?.get(thread.id);
+    if (!thread.projectId && assigned !== undefined && assigned !== project.codexId) return false;
+    const roots = thread.projectId || assigned ? project.roots : project.unassignedRoots;
     return (roots ?? [project.path]).some(root => samePath(root, cwd));
   }
 
@@ -238,7 +243,7 @@ export class RemoteCodex {
     if (command.kind === "threads") {
       const roots = project.roots ?? [project.path];
       const filters = project.codexId ? [roots] : roots;
-      const pages = await Promise.all(filters.map(cwd => this.rpc("thread/list", {cwd, limit: 40, sortKey: "updated_at"})));
+      const pages = await Promise.all(filters.map(cwd => this.rpc("thread/list", {cwd, modelProviders: [], limit: 40, sortKey: "updated_at"})));
       const data = pages.flatMap(page => z.object({data: z.array(threadSchema)}).parse(page).data);
       const checks = await Promise.all(data.map(async thread => this.ownsThread(project, thread, await realpath(thread.cwd).catch(() => ""))));
       const threads = data.filter((_thread, index) => checks[index]).map(thread => this.summary(thread))
