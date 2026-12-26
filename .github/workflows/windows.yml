@@ -29,13 +29,6 @@ jobs:
           go-version-file: tools/bridge-net/go.mod
           cache-dependency-path: tools/bridge-net/go.sum
 
-      - name: Test the Windows helper
-        working-directory: tools/bridge-net
-        env:
-          BRIDGE_TEST_DESKTOP: '1'
-          CGO_ENABLED: '0'
-        run: go test -tags ts_omit_logtail -count=1 .
-
       - name: Install dependencies
         run: npm ci
 
@@ -44,6 +37,13 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Test the Windows helper
+        working-directory: tools/bridge-net
+        env:
+          BRIDGE_TEST_DESKTOP: '1'
+          CGO_ENABLED: '0'
+        run: go test -tags ts_omit_logtail -count=1 .
 
       - name: Test vendored Proxy
         run: npm run test:proxy
@@ -57,5 +57,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: copilot-bridge-windows
-          path: "release/Copilot Bridge Setup *.exe"
+          path: |
+            release/Copilot Bridge Setup *.exe
+            release/Copilot Bridge Setup *.exe.blockmap
           if-no-files-found: error
