@@ -28,10 +28,13 @@ const session = z.object({id, browserName: z.string(), expiresAt: z.string()});
 const commandId = {id, projectId: id};
 const commandSchema = z.discriminatedUnion("kind", [
   z.object({id, kind: z.literal("launch")}).strict(),
+  z.object({...commandId, kind: z.literal("models")}),
   z.object({...commandId, kind: z.literal("threads")}),
   z.object({...commandId, kind: z.literal("read"), threadId: id}),
   z.object({...commandId, kind: z.literal("stop"), threadId: id}),
-  z.object({...commandId, kind: z.literal("send"), threadId: id.optional(), text: z.string().trim().min(1).max(16_000)}),
+  z.object({...commandId, kind: z.literal("send"), threadId: id.optional(), text: z.string().trim().min(1).max(16_000),
+    model: z.string().min(1).max(160).optional(), effort: z.string().min(1).max(32).optional(),
+    image: z.string().max(480000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/).optional()}),
 ]);
 const pollSchema = z.object({requests: z.array(request).optional(), sessions: z.array(session).optional(),
   commands: z.array(commandSchema).max(4)});
@@ -415,7 +418,7 @@ export class RemoteConnection {
     this.updateProjectChoices();
     if (!online && !panel) return;
     const response = await this.options.cloud.remoteWorkspace("poll", pollSchema, {
-      online, ready: this.codex.ready, includeAccounts: panel,
+      online, composer: true, ready: this.codex.ready, includeAccounts: panel,
       launch: online && canConnect ? this.launchStatus() ?? "available" : null,
       projects: online ? this.available().map(({id, name}) => ({id, name})) : [],
     });

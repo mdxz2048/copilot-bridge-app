@@ -27,9 +27,9 @@ export type CodexProject = {id?: string; name: string; paths: string[]};
 const projectPage = z.object({data: z.array(z.object({id: z.string(), name: z.string(),
   roots: z.array(z.object({path: z.string()}))})), nextCursor: z.string().nullish()});
 export type RemoteCommand =
-  | {id: string; kind: "threads"; projectId: string}
+  | {id: string; kind: "threads" | "models"; projectId: string}
   | {id: string; kind: "read" | "stop"; projectId: string; threadId: string}
-  | {id: string; kind: "send"; projectId: string; threadId?: string; text: string};
+  | {id: string; kind: "send"; projectId: string; threadId?: string; text: string; model?: string; effort?: string; image?: string};
 export type RemoteOperation = RemoteCommand | {id: string; kind: "launch"};
 export type RemoteLaunchStatus = "available" | "starting" | "failed" | null;
 
@@ -236,10 +236,22 @@ export class RemoteCodex {
     return (roots ?? [project.path]).some(root => samePath(root, cwd));
   }
 
+  private async listModels() {
+    const {data} = z.object({data: z.array(z.object({
+      model: z.string(), displayName: z.string(), hidden: z.boolean(), defaultReasoningEffort: z.string(),
+      supportedReasoningEfforts: z.array(z.object({reasoningEffort: z.string()})),
+    }))}).parse(await this.rpc("model/list", {limit: 100, includeHidden: false}));
+    return data.filter(item => !item.hidden).map(item => ({
+      model: item.model, name: item.displayName, defaultEffort: item.defaultReasoningEffort,
+      efforts: item.supportedReasoningEfforts.map(option => option.reasoningEffort),
+    }));
+  }
+
   async perform(project: RemoteProject, command: RemoteCommand, allowed: () => boolean) {
     const originalPath = await realpath(project.path).catch(() => "");
     if (!this.profile || !samePath(this.profile, project.profile) || !originalPath || !samePath(originalPath, project.path) || !allowed())
       throw Error("此项目未在当前 Codex 环境开放。");
+    if (command.kind === "models") return this.listModels();
     if (command.kind === "threads") {
       const roots = project.roots ?? [project.path];
       const filters = project.codexId ? [roots] : roots;
@@ -298,6 +310,12 @@ export class RemoteCodex {
     if (this.mutating.has(key)) throw Error("这个会话正在接收消息。");
     this.mutating.add(key);
     try {
+      if (command.model || command.effort) {
+        const entry = (await this.listModels()).find(item => item.model === command.model);
+        if (!entry || (command.effort && !entry.efforts.includes(command.effort)))
+          throw Error("当前电脑不支持所选模型或推理强度，请重新选择。");
+        if (!allowed()) throw Error("远程连接已暂停。");
+      }
       let id = command.threadId;
       let title = command.text.slice(0, 100);
       if (id) {
@@ -317,7 +335,9 @@ export class RemoteCodex {
       }
       if (!allowed()) throw Error("远程连接已暂停。");
       await this.rpc("turn/start", {threadId: id, clientUserMessageId: command.id,
-        input: [{type: "text", text: command.text, text_elements: []}]});
+        model: command.model, effort: command.effort,
+        input: [{type: "text", text: command.text, text_elements: []},
+          ...(command.image ? [{type: "image", url: command.image}] : [])]});
       this.recent.set(id, {title, projectId: project.id});
       return {id, title};
     } finally {

@@ -132,3 +132,34 @@ test('legacy sidebar membership excludes projectless and differently assigned th
     await rm(home, {recursive: true, force: true});
   }
 });
+
+test('mobile choices are checked against the local catalog before starting a turn', async () => {
+  const path = await realpath(tmpdir());
+  const codex = new RemoteCodex('');
+  codex.runtime = {profile: path};
+  const project = {path,profile:path};
+  const calls = [];
+  codex.rpc = async (method, params) => {
+    calls.push({method,params});
+    if (method === 'model/list') return {data: [false,true].map(hidden => ({
+      model: hidden ? 'hidden' : 'demo', displayName: 'Demo', hidden, defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: [{reasoningEffort:'medium'},{reasoningEffort:'high'}],
+    }))};
+    if (method === 'thread/start') return {thread:{id:randomUUID(),cwd:path}};
+    if (method === 'turn/start') return {};
+    throw Error(method);
+  };
+  const perform = command => codex.perform(project, command, () => true);
+  const models = await perform({kind:'models'});
+  assert.deepEqual(models, [{model:'demo',name:'Demo',defaultEffort:'medium',efforts:['medium','high']}]);
+  const command = {kind:'send',id:randomUUID(),text:'检查图片',model:'demo',effort:'high',image:'data:image/jpeg;base64,YQ=='};
+  await assert.rejects(perform({...command,model:'hidden'}), /不支持/);
+  await assert.rejects(perform({...command,effort:'xhigh'}), /不支持/);
+  assert.ok(calls.every(call => call.method === 'model/list'));
+  await perform(command);
+  const {method,params} = calls.at(-1);
+  assert.equal(method,'turn/start');
+  assert.equal(params.model,'demo');
+  assert.equal(params.effort,'high');
+  assert.deepEqual(params.input[1], {type:'image',url:command.image});
+});
