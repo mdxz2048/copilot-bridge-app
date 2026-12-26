@@ -314,6 +314,7 @@ declare global {
       getRewardNotices():ReturnType<import('./components/RewardNoticeDialog').RewardClient['list']>;
       acknowledgeReward(id:string):Promise<unknown>;
 
+      getPurchaseOptions():Promise<import('./purchase-types').PurchaseOptions>;
       createPurchaseTicket():Promise<import('./purchase-types').PurchaseTicket>;
       listPurchaseClaims(page:number,status:string):Promise<import('./purchase-types').PurchaseList>;
       getPurchaseTicketStatus(id:string):ReturnType<import('./purchase-types').PurchaseClient['status']>;

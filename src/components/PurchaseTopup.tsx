@@ -1,11 +1,26 @@
 "use client";
 import {useEffect,useRef,useState} from 'react';
 import {QRCodeSVG} from 'qrcode.react';
-import type {PurchaseClient,PurchaseClaim,PurchaseTicket} from '../purchase-types';
+import type {PurchaseClient,PurchaseClaim,PurchaseTicket,PurchaseProduct} from '../purchase-types';
 const labels={PENDING:'待审核',APPROVED:'已到账',REJECTED:'未通过'};
 const text=(error:unknown)=>error&&typeof error==='object'&&'message' in error?String(error.message):'网络可能不稳定，请稍后重试。';
-export function PurchaseTopup({client,qrSource,onCredited,mobileDirect=false}:{client:PurchaseClient;qrSource:string;onCredited?:()=>void;mobileDirect?:boolean}){
+export function PurchaseTopup({client,onCredited,mobileDirect=false}:{client:PurchaseClient;onCredited?:()=>void;mobileDirect?:boolean}){
  const [ticket,setTicket]=useState<PurchaseTicket|null>(null),[claims,setClaims]=useState<PurchaseClaim[]>([]),[total,setTotal]=useState(0),[page,setPage]=useState(1),[filter,setFilter]=useState('all'),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState(''),[clock,setClock]=useState(Date.now());
+ const [amount, setAmount] = useState<PurchaseProduct['amount']>(10);
+ const [products, setProducts] = useState<PurchaseProduct[] | null>(null);
+ const [qrError, setQrError] = useState('');
+ const [qrRetry, setQrRetry] = useState(0);
+ const product = products?.find(row => row.amount === amount);
+ useEffect(() => {
+  let active = true;
+  setQrError('');
+  client.options()
+   .then(result => {
+    if (active) setProducts([...result.products].sort((a, b) => a.amount - b.amount));
+   })
+   .catch(error => { if (active) setQrError(text(error)); });
+  return () => { active = false; };
+ }, [client, qrRetry]);
  const needsPolling=useRef(true);const credited=useRef(onCredited);credited.current=onCredited;const known=useRef(new Map<string,string>()),initialized=useRef(false);
  useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),1000);return()=>clearInterval(timer);},[]);
  useEffect(()=>{
@@ -24,7 +39,15 @@ export function PurchaseTopup({client,qrSource,onCredited,mobileDirect=false}:{c
  return <div className="purchase-flow">
   <p className="purchase-intro">购买“远程学习”服务，实付多少，到账多少。</p>
   {error&&<p className="purchase-error" role="alert">{error}</p>}{notice&&<p className="purchase-notice" role="status">{notice}</p>}
-  {ticket?<section className="purchase-scan"><h3>3. 扫码提交订单号</h3><p>到账账号：<strong>{ticket.maskedAccount}</strong></p>{remaining>0?<><QRCodeSVG value={ticket.url} size={208} marginSize={4} level="M" title="用手机扫描，在专属网页提交订单号"/><p>二维码有效期 <strong>{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</strong></p><p className="purchase-caption">已绑定当前账号，手机填写订单号即可。</p></>:<p className="purchase-error">二维码已过期，请重新生成后扫码。</p>}<div className="purchase-actions"><button type="button" disabled={busy} onClick={()=>setTicket(null)}>返回充值</button><button type="button" className="purchase-primary" disabled={busy} onClick={()=>void create()}>{busy?'正在生成…':'重新生成二维码'}</button><button type="button" onClick={()=>setRevision(n=>n+1)}>已提交，刷新</button></div></section>:<section className="purchase-buy"><div className="purchase-prices"><span>¥10</span><span>¥20</span><span>¥50</span></div><img width={208} height={208} src={qrSource} alt="用闲鱼扫码进入个人主页，选择远程学习商品下单"/><strong>用闲鱼扫码下单</strong><p className="purchase-caption">1. 扫码下单付款。<br/>2. 付款后点击下方按钮。</p><button type="button" className="purchase-primary" disabled={busy} onClick={()=>void create()}>{busy?'正在生成提交二维码…':'已支付，提交订单号'}</button><p className="purchase-caption">提交后 10 分钟内审核，按实付金额到账。</p></section>}
+  {ticket?<section className="purchase-scan"><h3>3. 扫码提交订单号</h3><p>到账账号：<strong>{ticket.maskedAccount}</strong></p>{remaining>0?<><QRCodeSVG value={ticket.url} size={208} marginSize={4} level="M" title="用手机扫描，在专属网页提交订单号"/><p>二维码有效期 <strong>{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</strong></p><p className="purchase-caption">已绑定当前账号，手机填写订单号即可。</p></>:<p className="purchase-error">二维码已过期，请重新生成后扫码。</p>}<div className="purchase-actions"><button type="button" disabled={busy} onClick={()=>setTicket(null)}>返回充值</button><button type="button" className="purchase-primary" disabled={busy} onClick={()=>void create()}>{busy?'正在生成…':'重新生成二维码'}</button><button type="button" onClick={()=>setRevision(n=>n+1)}>已提交，刷新</button></div></section>:<section className="purchase-buy"><div className="purchase-prices" role="group" aria-label="充值金额">
+   {products?.map(row => <button key={row.amount} type="button" aria-pressed={row.amount === amount} onClick={() => setAmount(row.amount)}>¥{row.amount}</button>)}
+  </div>
+  {product ? <>
+   <QRCodeSVG value={product.itemUrl} size={208} marginSize={4} level="M" title={`闲鱼 ¥${amount} 商品二维码`}/>
+   <strong>用闲鱼扫码购买 ¥{amount} 商品</strong>
+   <p className="purchase-caption">1. 扫码下单付款。<br/>2. 付款后点击下方按钮。</p>
+  </> : qrError ? <p className="purchase-error" role="alert">{qrError} <button type="button" onClick={() => setQrRetry(n => n + 1)}>重试</button></p>
+   : <p role="status">正在读取充值二维码…</p>}<button type="button" className="purchase-primary" disabled={busy} onClick={()=>void create()}>{busy?'正在生成提交二维码…':'已支付，提交订单号'}</button><p className="purchase-caption">提交后 10 分钟内审核，按实付金额到账。</p></section>}
   <section className="purchase-history"><div className="purchase-history-title"><h3>我的订单</h3><button type="button" disabled={loading} onClick={()=>setRevision(n=>n+1)}>{loading?'正在读取…':'刷新'}</button></div><div className="purchase-filters">{[['all','全部'],['PENDING','待审核'],['APPROVED','已到账'],['REJECTED','未通过']].map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>{setFilter(value);setPage(1);}}>{label}</button>)}</div>
   {!loading&&!claims.length&&<p className="purchase-caption">暂无订单记录。</p>}{claims.map(claim=><article className="purchase-row" key={claim.id}><div><strong className={'purchase-state purchase-'+claim.status.toLowerCase()}>{labels[claim.status]}</strong><span>{claim.creditedRmb!==null?`+¥${claim.creditedRmb.toFixed(2)}`:''}</span></div><p className="purchase-order">订单号：{claim.orderNo}</p><p className="purchase-caption">提交：{new Date(claim.submittedAt).toLocaleString('zh-CN')}</p>{claim.status==='PENDING'&&<p className="purchase-caption">{Date.parse(claim.deadlineAt)<clock?'审核稍有延迟，请稍后刷新。':`预计 ${new Date(claim.deadlineAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})} 前审核。`}</p>}{claim.reason&&<p className="purchase-caption">审核说明：{claim.reason}</p>}{claim.status==='REJECTED'&&<button type="button" disabled={busy} onClick={()=>void create()}>核对订单号后重新提交</button>}</article>)}
   {total>20&&<div className="purchase-actions"><button type="button" disabled={page<=1||loading} onClick={()=>setPage(n=>n-1)}>上一页</button><span>{page} / {Math.ceil(total/20)}</span><button type="button" disabled={page*20>=total||loading} onClick={()=>setPage(n=>n+1)}>下一页</button></div>}</section>

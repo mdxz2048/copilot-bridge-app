@@ -221,6 +221,9 @@ async function mountApp({
       };
     },
   };
+  dom.window.copilotBridge.getPurchaseOptions = async () => ({
+    products: [10, 20, 50].map(amount => ({ amount, itemUrl: `https://p.goofish.com/item/Fixture${amount}` })),
+  });
   dom.window.copilotBridge.listPurchaseClaims = async () => ({data: [], total: 0});
   await act(async () => root.render(React.createElement(App)));
 
@@ -964,6 +967,13 @@ test("signed-in summary recharge opens purchase directly and account no longer c
     await app.click("充值");
     assert.equal(app.document.querySelector('[role="dialog"]').getAttribute("aria-label"), "充值");
     assert.match(app.text, /已支付，提交订单号/);
+    const svg = () => app.document.querySelector('.purchase-buy svg');
+    assert.equal(svg().querySelector('title').textContent, '闲鱼 ¥10 商品二维码');
+    const ten = svg().innerHTML;
+    await app.click('¥50', true);
+    assert.equal(svg().querySelector('title').textContent, '闲鱼 ¥50 商品二维码');
+    assert.notEqual(svg().innerHTML, ten);
+    assert.equal(app.button('¥50', true).getAttribute('aria-pressed'), 'true');
     assert.equal(app.document.querySelector('.compact-dialog .account-topup-link'), null);
     await app.click("关闭");
     assert.equal(app.document.activeElement, recharge);

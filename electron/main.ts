@@ -729,6 +729,7 @@ ipcMain.handle('update:status', () => updater.status);
   const purchaseAuth=async()=>{if((await cloudFoundation.getStatus()).authState!=="AUTHENTICATED")throw new Error("请先登录账号。");};
   ipcMain.handle('reward:list',async()=>{await purchaseAuth();return cloudClient.getRewardNotices();});
   ipcMain.handle('reward:ack',async(_event,id:string)=>{await purchaseAuth();return cloudClient.acknowledgeReward(id);});
+  ipcMain.handle('purchase:options', () => cloudClient.getPurchaseOptions());
   ipcMain.handle('purchase:create',async()=>{await purchaseAuth();return cloudClient.createPurchaseTicket();});
   ipcMain.handle('purchase:list',async(_event,page:number,status:string)=>{await purchaseAuth();return cloudClient.listPurchaseClaims(page,status);});
   ipcMain.handle('purchase:status',async(_event,id:string)=>{await purchaseAuth();return cloudClient.getPurchaseTicketStatus(id);});

@@ -1024,9 +1024,10 @@ main > section + section {
 .purchase-notice {font-size:13px;background:color-mix(in srgb,var(--success) 9%,var(--panel));color:var(--success);border-radius:10px;padding:12px}
 .purchase-buy,
 .purchase-scan {text-align:center;border:1px solid var(--border-control,var(--line,#e6eaf0));border-radius:16px;padding:22px;margin:18px 0}
-.purchase-buy img {display:block;object-fit:contain;margin:18px auto;background:white;border-radius:12px;padding:9px;width:208px;height:208px}
+.purchase-buy svg {display:block;margin:18px auto;background:white;border-radius:12px;max-width:100%;height:auto}
 .purchase-prices {display:flex;justify-content:center;gap:12px}
-.purchase-prices span {border:1px solid var(--border-control,var(--line,#e6eaf0));padding:5px 16px;border-radius:9px;font-weight:600}
+.purchase-prices button {background:transparent;color:inherit;cursor:pointer;font:inherit;border:1px solid var(--border-control,var(--line,#e6eaf0));padding:5px 16px;border-radius:9px;font-weight:600}
+.purchase-prices button[aria-pressed=true] {background:var(--panel);border-color:var(--accent);color:var(--accent)}
 .purchase-primary {border:0;border-radius:10px;background:var(--accent)!important;color:white!important;padding:11px 18px;font:inherit;cursor:pointer}
 .purchase-primary:disabled {opacity:.5;cursor:not-allowed}
 .purchase-buy>.purchase-primary {display:block;width:100%;margin:20px 0 10px}

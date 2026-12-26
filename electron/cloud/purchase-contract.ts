@@ -3,6 +3,19 @@ export const PurchaseStatusSchema=z.enum(['PENDING','APPROVED','REJECTED']);
 export const PurchaseClaimInputSchema=z.object({orderNo:z.string().trim().min(6).max(64).regex(/^[0-9A-Za-z-]+$/).transform(v=>v.toUpperCase())}).strict();
 export const PurchaseClaimSchema=z.object({id:z.uuid(),orderNo:z.string(),status:PurchaseStatusSchema,createdAt:z.iso.datetime(),submittedAt:z.iso.datetime(),deadlineAt:z.iso.datetime(),reviewedAt:z.iso.datetime().nullable(),creditedRmb:z.number().nonnegative().nullable(),reason:z.string().nullable(),attempt:z.number().int().positive()});
 export const PurchaseClaimsSchema=z.object({data:z.array(PurchaseClaimSchema),total:z.number().int().nonnegative(),page:z.number().int(),pageSize:z.number().int()});
+const PurchaseProductSchema = z.object({
+  amount: z.union([z.literal(10), z.literal(20), z.literal(50)]),
+  itemUrl: z.string().max(512).refine(value => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.host === 'p.goofish.com'
+      && !url.username && !url.password && !url.hash && /^\/item\/[\w-]+\/?$/.test(url.pathname);
+  }),
+});
+export const PurchaseOptionsSchema = z.object({
+  products: z.array(PurchaseProductSchema).length(3)
+    .refine(products => new Set(products.map(product => product.amount)).size === 3),
+});
 export const PurchaseTicketSchema=z.object({id:z.uuid(),url:z.url(),expiresAt:z.iso.datetime(),maskedAccount:z.string()});
 export const PurchaseTicketStatusSchema=z.object({state:z.enum(['WAITING','SUBMITTED','EXPIRED']),claim:PurchaseClaimSchema.nullable()});
 export const PurchaseMobileSchema=z.object({ticketId:z.uuid(),maskedAccount:z.string(),expiresAt:z.iso.datetime(),claim:PurchaseClaimSchema.nullable()});
