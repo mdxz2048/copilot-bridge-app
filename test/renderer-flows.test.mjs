@@ -1063,7 +1063,7 @@ test("remote setup offers two channels and applies project checkboxes after scan
     assert.deepEqual(calls, []);
     await app.click("网页");
     assert.match(modal.textContent, /用手机相机扫码/);
-    assert.match(modal.textContent, /等待 ChatGPT 连接后同步项目/);
+    assert.match(modal.textContent, /正在连接 ChatGPT/);
     assert.doesNotMatch(modal.textContent, /选择其他文件夹/);
     const project = '[aria-label="允许远程控制的项目"] input[type="checkbox"]';
     assert.equal(app.document.querySelector(project), null);
