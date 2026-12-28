@@ -55,3 +55,19 @@ test("pipe delivers first event without waiting for end and propagates cancellat
   assert.equal(new TextDecoder().decode((await reader.read()).value),"data: first\n\n");
   controller.abort();await done;
 });
+
+test("long relay renews only when idle, direct clears relay age",()=>{
+  const bridge=new DirectBridge({executable:"unused"});
+  const now=Date.now();
+  const s={confirmed:true,active:1,relaySince:now-610000,sample:{mode:"relay",checked:now}};
+  let renewed=0;
+  bridge.retry=(_,immediate)=>{assert.equal(immediate,true);renewed++};
+  bridge.updateRoute(s);
+  assert.equal(renewed,0);
+  s.active=0;
+  bridge.updateRoute(s);
+  assert.equal(renewed,1);
+  s.sample.mode="direct";
+  bridge.updateRoute(s);
+  assert.equal(s.relaySince,undefined);
+});

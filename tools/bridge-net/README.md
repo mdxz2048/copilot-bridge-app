@@ -5,7 +5,8 @@
 ```powershell
 $env:BRIDGE_TEST_DESKTOP = "1"
 go test -tags ts_omit_logtail -count=1 .
-go build -tags ts_omit_logtail -ldflags "-s -w" -o bridge-net.exe .
+node ../../scripts/build-network.mjs test -run TestBridgeRetry tailscale.com/net/netcheck
+node ../../scripts/build-network.mjs build -ldflags "-s -w" -o bridge-net.exe .
 ```
 
 不带参数运行时只做合成探测。设置 BRIDGE_CONTROL 为独立 Headscale HTTPS 地址、BRIDGE_GATEWAY 为网关产品 IPv4。首次用一次性 BRIDGE_AUTH_KEY 登记。BRIDGE_OBSERVE=short 在就绪时及第 5 秒采样，设为 1 增加第 15、30 和 60 秒。BRIDGE_TRIAL=1 核对中继角色和域名。

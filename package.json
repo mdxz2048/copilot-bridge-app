@@ -1,7 +1,7 @@
 {
   "name": "copilot-bridge-app",
   "private": true,
-  "version": "0.3.48",
+  "version": "0.3.49",
   "description": "Desktop profile switcher for ChatGPT Desktop and GitHub Copilot Bridge.",
   "author": "Copilot Bridge",
   "license": "UNLICENSED",
@@ -9,7 +9,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
-    "build:network": "cd tools/bridge-net && go build -tags ts_omit_logtail -ldflags \"-s -w\" -o bridge-net.exe .",
+    "build:network": "node scripts/build-network.mjs build -ldflags \"-s -w\" -o bridge-net.exe .",
     "build:remote-codex": "cd tools/codex-shim && go build -trimpath -ldflags \"-s -w\" -o codex-shim.exe .",
     "build": "npm run build:network && npm run build:remote-codex && npm run build:proxy && tsc -p tsconfig.renderer.json && vite build && tsc -p tsconfig.electron.json",
     "build:proxy": "npm --prefix vendor/copilot-sdk-proxy run build",

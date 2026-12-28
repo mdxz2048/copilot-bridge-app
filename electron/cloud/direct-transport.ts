@@ -17,7 +17,7 @@ type Status={mode:"https"|"relay"|"direct";latency:number|null;phase:"idle"|"sta
 type Sample={mode:Status["mode"];latency:number|null;next:number;checked:number};
 type Attempt = { mode: Status["mode"]; latencyMs: number | null; measuredAt: number; discovery: string; details?: unknown };
 type Session={account:string;device:string;bindingId?:string;child?:ChildProcessWithoutNullStreams;timer?:NodeJS.Timeout;
-  pipe:string;secret:string;confirmed:boolean;until:number;failures:number;sample?:Sample;fallbackSince?:number;active:number;bindingRejected?:boolean;
+  pipe:string;secret:string;confirmed:boolean;until:number;failures:number;sample?:Sample;fallbackSince?:number;relaySince?:number;active:number;bindingRejected?:boolean;
   attempts?: Attempt[]; uploadingAttempts?: boolean};
 const routeLifetime = 16_000;
 const renewAfter = 180_000;
@@ -168,6 +168,13 @@ export class DirectBridge implements DirectTransport {
       if(s.active===0)this.retry(s);
       return;
     }
+    if(sample.mode==="relay"){
+      s.relaySince??=sample.checked;
+      if(sample.checked-s.relaySince>=600_000 && s.active===0){
+        this.retry(s, true);
+        return;
+      }
+    }else s.relaySince=undefined;
     if(sample.mode!=="https" && sample.checked+routeLifetime>Date.now()){
       s.until=sample.checked+routeLifetime;
       s.failures=0;
@@ -183,10 +190,10 @@ export class DirectBridge implements DirectTransport {
     }
     this.route={...DirectBridge.idle(),phase:"retry",next:sample.next};
   }
-  private retry(s:Session){
+  private retry(s:Session, renewRelay=false){
     if(this.current!==s)return;
     this.stop();
-    const delay=Math.min(120000,30000*2**s.failures);
+    const delay=renewRelay?0:Math.min(120000,30000*2**s.failures);
     const next:Session={account:s.account,device:s.device,pipe:"",secret:"",confirmed:false,until:0,failures:s.failures+1,bindingId:s.bindingId,active:0,attempts:s.attempts};
     this.current=next;
     this.route={...DirectBridge.idle(),phase:"retry",next:Date.now()+delay};

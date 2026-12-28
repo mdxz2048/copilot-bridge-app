@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -56,7 +57,17 @@ func serve() error {
 	s := node(name[:32])
 	defer s.Close()
 	var diagnostics networkLog
-	s.Logf = diagnostics.capture
+	finished := make(chan struct{}, 1)
+	s.Logf = func(format string, args ...any) {
+		if strings.Contains(format, "bridge-retry-finished") {
+			select {
+			case finished <- struct{}{}:
+			default:
+			}
+			return
+		}
+		diagnostics.capture(format, args...)
+	}
 	s.Store = &mem.Store{}
 	s.Ephemeral = true
 	s.AuthKey = cfg.Key
@@ -138,11 +149,23 @@ func serve() error {
 					mode = "relay"
 				}
 				if time.Now().After(retry) {
-					op, done := context.WithTimeout(ctx, 1500*time.Millisecond)
+					select {
+					case <-finished:
+					default:
+					}
+					refresh, cancelRefresh := context.WithTimeout(ctx, 3500*time.Millisecond)
 					details.Restun = "requested"
-					if lc.DebugAction(op, "restun") != nil {
+					if lc.DebugAction(refresh, "restun") != nil {
 						details.Restun = "error"
 					}
+					if details.Restun == "requested" {
+						select {
+						case <-finished:
+						case <-refresh.Done():
+						}
+					}
+					cancelRefresh()
+					op, done := context.WithTimeout(ctx, 1500*time.Millisecond)
 					pingStart := time.Now()
 					result, err := lc.Ping(op, ip, tailcfg.PingDisco)
 					details.PingMs = time.Since(pingStart).Milliseconds()
@@ -243,6 +266,6 @@ func pipeHandler(cfg settings, target *url.URL, tr http.RoundTripper, until *ato
 	})
 }
 func retryDelay(n int) time.Duration {
-	steps := [...]time.Duration{2, 5, 10, 30, 60, 120}
+	steps := [...]time.Duration{2, 5, 10, 30}
 	return steps[min(n, len(steps)-1)] * time.Second
 }
