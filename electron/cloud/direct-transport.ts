@@ -15,7 +15,7 @@ type Options = {executable:string};
 type NetworkRequest=import("./http-cloud-client.js").HttpCloudClient["networkRequest"];
 type Status={mode:"https"|"relay"|"direct";latency:number|null;phase:"idle"|"starting"|"retry"|"ready";next:number;checked:number};
 type Sample={mode:Status["mode"];latency:number|null;next:number;checked:number};
-type Attempt = { mode: Status["mode"]; latencyMs: number | null; measuredAt: number; discovery: string };
+type Attempt = { mode: Status["mode"]; latencyMs: number | null; measuredAt: number; discovery: string; details?: unknown };
 type Session={account:string;device:string;bindingId?:string;child?:ChildProcessWithoutNullStreams;timer?:NodeJS.Timeout;
   pipe:string;secret:string;confirmed:boolean;until:number;failures:number;sample?:Sample;fallbackSince?:number;active:number;bindingRejected?:boolean;
   attempts?: Attempt[]; uploadingAttempts?: boolean};
@@ -126,12 +126,16 @@ export class DirectBridge implements DirectTransport {
           this.uploadAttempts(s);
         },fail);
       }
-      const attempt = /^attempt (direct|relay|fallback) (\d+) (\d+) (direct|derp|peer_relay|timeout|no_response)$/.exec(line);
+      const attempt = /^attempt (direct|relay|fallback) (\d+) (\d+) (direct|derp|peer_relay|timeout|no_response)(?: (.{1,4096}))?$/.exec(line);
       if (attempt) {
+        let details: unknown;
+        if (attempt[5]) {
+          try { details = JSON.parse(attempt[5]); } catch { return; }
+        }
         const mode = attempt[1] === "direct" ? "direct" : attempt[1] === "relay" ? "relay" : "https";
         s.attempts = [...(s.attempts ?? []).slice(-2), {
           mode, latencyMs: mode === "https" ? null : Number(attempt[2]),
-          measuredAt: Number(attempt[3]), discovery: attempt[4],
+          measuredAt: Number(attempt[3]), discovery: attempt[4], details,
         }];
         this.uploadAttempts(s);
         return;

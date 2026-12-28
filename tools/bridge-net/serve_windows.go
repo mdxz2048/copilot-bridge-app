@@ -55,6 +55,8 @@ func serve() error {
 	name := fmt.Sprintf("bridge-%x", sha256.Sum256([]byte(cfg.Account+"\x00"+cfg.Device)))
 	s := node(name[:32])
 	defer s.Close()
+	var diagnostics networkLog
+	s.Logf = diagnostics.capture
 	s.Store = &mem.Store{}
 	s.Ephemeral = true
 	s.AuthKey = cfg.Key
@@ -122,6 +124,7 @@ func serve() error {
 			}
 			mode := "fallback"
 			discovery := ""
+			details := probeDetails{StartedAt: start.UnixMilli(), Ready: ok, Restun: "skipped"}
 			delay := 8 * time.Second
 			if direct {
 				failures = 0
@@ -136,8 +139,13 @@ func serve() error {
 				}
 				if time.Now().After(retry) {
 					op, done := context.WithTimeout(ctx, 1500*time.Millisecond)
-					_ = lc.DebugAction(op, "restun")
+					details.Restun = "requested"
+					if lc.DebugAction(op, "restun") != nil {
+						details.Restun = "error"
+					}
+					pingStart := time.Now()
 					result, err := lc.Ping(op, ip, tailcfg.PingDisco)
+					details.PingMs = time.Since(pingStart).Milliseconds()
 					switch {
 					case errors.Is(op.Err(), context.DeadlineExceeded):
 						discovery = "timeout"
@@ -162,7 +170,12 @@ func serve() error {
 			}
 			wasDirect = direct
 			if discovery != "" && ctx.Err() == nil {
-				fmt.Printf("attempt %s %d %d %s\n", mode, rtt.Milliseconds(), time.Now().UnixMilli(), discovery)
+				details.Network = diagnostics.latest.Load()
+				if !retry.IsZero() {
+					details.RetryAt = retry.UnixMilli()
+				}
+				diagnosticJSON, _ := json.Marshal(details)
+				fmt.Printf("attempt %s %d %d %s %s\n", mode, rtt.Milliseconds(), time.Now().UnixMilli(), discovery, diagnosticJSON)
 			}
 			if mode != "fallback" {
 				until.Store(time.Now().Add(16 * time.Second).UnixMilli())
