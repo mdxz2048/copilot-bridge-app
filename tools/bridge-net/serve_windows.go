@@ -97,6 +97,7 @@ func serve() error {
 	go func() {
 		failures := 0
 		var retry time.Time
+		wasDirect := false
 		c := &http.Client{Transport: tr, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		for ctx.Err() == nil {
 			start := time.Now()
@@ -120,11 +121,15 @@ func serve() error {
 				}
 			}
 			mode := "fallback"
+			discovery := ""
 			delay := 8 * time.Second
 			if direct {
 				failures = 0
 				retry = time.Time{}
 				mode = "direct"
+				if !wasDirect {
+					discovery = "direct"
+				}
 			} else {
 				if ok && rtt < 1200*time.Millisecond {
 					mode = "relay"
@@ -132,7 +137,21 @@ func serve() error {
 				if time.Now().After(retry) {
 					op, done := context.WithTimeout(ctx, 1500*time.Millisecond)
 					_ = lc.DebugAction(op, "restun")
-					_, _ = lc.Ping(op, ip, tailcfg.PingDisco)
+					result, err := lc.Ping(op, ip, tailcfg.PingDisco)
+					switch {
+					case errors.Is(op.Err(), context.DeadlineExceeded):
+						discovery = "timeout"
+					case err != nil || result == nil || result.Err != "":
+						discovery = "no_response"
+					case result.Endpoint != "":
+						discovery = "direct"
+					case result.PeerRelay != "":
+						discovery = "peer_relay"
+					case result.DERPRegionID != 0:
+						discovery = "derp"
+					default:
+						discovery = "no_response"
+					}
 					done()
 					retry = time.Now().Add(retryDelay(failures))
 					failures++
@@ -140,6 +159,10 @@ func serve() error {
 				if left := time.Until(retry); left < delay {
 					delay = left
 				}
+			}
+			wasDirect = direct
+			if discovery != "" && ctx.Err() == nil {
+				fmt.Printf("attempt %s %d %d %s\n", mode, rtt.Milliseconds(), time.Now().UnixMilli(), discovery)
 			}
 			if mode != "fallback" {
 				until.Store(time.Now().Add(16 * time.Second).UnixMilli())

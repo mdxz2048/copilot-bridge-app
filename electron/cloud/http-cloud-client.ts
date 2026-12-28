@@ -236,13 +236,13 @@ export class HttpCloudClient implements CloudClient {
     if (verified.device.deviceId !== device.deviceId) throw new CloudError("INVALID_SERVER_RESPONSE", "Cloud registered an unexpected device identity.");
   }
 
-  async networkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke",data:object,
+  async networkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke"|"attempts",data:object,
     send?:(path:string,init:RequestInit)=>Promise<Response>) {
     const submit=()=>this.sendNetworkRequest(account,device,op,data,send);
     return op==="revoke" ? submit() : withSingleTokenRefreshRetry(submit,()=>this.refresh());
   }
 
-  private async sendNetworkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke",data:object,
+  private async sendNetworkRequest(account:string,device:string,op:"enroll"|"confirm"|"revoke"|"attempts",data:object,
     send?:(path:string,init:RequestInit)=>Promise<Response>) {
     const path="/api/v1/network/"+op;
     const body=JSON.stringify(data);
