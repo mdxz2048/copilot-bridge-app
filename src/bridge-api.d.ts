@@ -289,16 +289,16 @@ export type RemoteConnectionStatus = {
   ready: boolean;
   projects: {id: string; name: string; path: string; enabled: boolean}[];
   preview: boolean;
-  profilePath?: string;
   restarting: boolean;
+  retryNeeded: boolean;
   connectionIssue: string;
   projectsLoading: boolean;
   projectsError: boolean;
   webState: string;
+  webReady: boolean;
   pair: {url: string; expiresAt: string} | null;
   requests: {id: string; comparison: string; browserName: string; createdAt: string; expiresAt: string}[];
   sessions: {id: string; browserName: string; expiresAt: string}[];
-  feishu: {state: string; qr: {url: string; expiresAt: string} | null; error: string; bound: boolean};
   error: string;
 };
 
@@ -398,12 +398,10 @@ declare global {
       restartChatGpt(): Promise<ProfileStatus>;
       getDiagnostics(): Promise<Diagnostics>;
       remoteStatus(): Promise<RemoteConnectionStatus>;
-      openRemoteChannel(channel: "web" | "feishu", renew?: boolean): Promise<void>;
+      openRemoteConnection(renew?: boolean): Promise<void>;
       setRemoteProjectEnabled(id: string, enabled: boolean): Promise<void>;
       approveRemotePair(id: string, approved: boolean): Promise<void>;
       revokeRemoteBrowser(id?: string): Promise<void>;
-      reconnectRemoteFeishu(): Promise<void>;
-      unlinkRemoteFeishu(): Promise<void>;
       onChatGptStatus(handler: (status: ChatGptStatus) => void): () => void;
     };
   }

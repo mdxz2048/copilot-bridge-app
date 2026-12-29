@@ -1,3 +1,4 @@
+import {attachmentInput, fileCommand, projectReference, type FileCommand} from "./remote-files.js";
 import {execFile} from "node:child_process";
 import {realpath, stat} from "node:fs/promises";
 import {isAbsolute, normalize, parse} from "node:path";
@@ -10,7 +11,7 @@ const runtimeSchema = z.object({url: z.string().regex(/^ws:\/\/127\.0\.0\.1:[1-9
   token: z.base64(), profile: z.string().min(1), pid: z.number().positive()});
 const turnSchema = z.object({id: z.string(), status: z.string(),
   items: z.array(z.object({id: z.string(), type: z.string(), text: z.string().optional(),
-    content: z.array(z.object({type: z.string(), text: z.string().optional()})).optional()})),
+    content: z.array(z.object({type: z.string(), text: z.string().optional(), path: z.string().optional(), url: z.string().optional()})).optional()})),
 });
 const threadSchema = z.object({
   id: z.uuid(), cwd: z.string(), name: z.string().nullish(), preview: z.string().optional(),
@@ -20,16 +21,17 @@ const threadSchema = z.object({
 });
 const turnsPage = z.object({data: z.array(turnSchema)});
 type CodexThread = z.infer<typeof threadSchema>;
-type Line = {id: string; role: "user" | "assistant"; text: string};
+type Line = {id: string; role: "user" | "assistant"; text: string; files?: string[]; image?: string};
 export type RemoteProject = {id: string; name: string; path: string; profile: string; codexId?: string;
   roots?: string[]; unassignedRoots?: string[]; assignments?: Map<string, string | null>};
 export type CodexProject = {id?: string; name: string; paths: string[]};
 const projectPage = z.object({data: z.array(z.object({id: z.string(), name: z.string(),
   roots: z.array(z.object({path: z.string()}))})), nextCursor: z.string().nullish()});
 export type RemoteCommand =
+  | ({id: string; projectId: string} & FileCommand)
   | {id: string; kind: "threads" | "models"; projectId: string}
   | {id: string; kind: "read" | "stop"; projectId: string; threadId: string}
-  | {id: string; kind: "send"; projectId: string; threadId?: string; text: string; model?: string; effort?: string; image?: string};
+  | {id: string; kind: "send"; projectId: string; threadId?: string; text: string; model?: string; effort?: string; image?: string; attachment?: string};
 export type RemoteOperation = RemoteCommand | {id: string; kind: "launch"};
 export type RemoteLaunchStatus = "available" | "starting" | "failed" | null;
 
@@ -106,6 +108,20 @@ export class RemoteCodex {
       socket.send(JSON.stringify({jsonrpc: "2.0", method: "initialized"}));
       const {codexHome} = z.object({codexHome: z.string().refine(isAbsolute).optional()}).parse(initialized);
       this.runtime = {...runtime, profile: codexHome ?? runtime.profile};
+      // A suspended machine can leave a dead socket reporting OPEN.
+      let awaitingPong = false;
+      socket.on("pong", () => {awaitingPong = false;});
+      const heartbeat = setInterval(() => {
+        if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return;
+        if (awaitingPong) {
+          this.disconnect();
+          return;
+        }
+        awaitingPong = true;
+        socket.ping();
+      }, 10_000);
+      heartbeat.unref();
+      socket.once("close", () => clearInterval(heartbeat));
     } catch {
       if (this.socket === socket) this.disconnect();
       throw Error("无法建立本机 Codex 连接。");
@@ -251,6 +267,8 @@ export class RemoteCodex {
     const originalPath = await realpath(project.path).catch(() => "");
     if (!this.profile || !samePath(this.profile, project.profile) || !originalPath || !samePath(originalPath, project.path) || !allowed())
       throw Error("此项目未在当前 Codex 环境开放。");
+    if (command.kind === "files" || command.kind === "download" || command.kind === "upload")
+      return fileCommand(project.path, command);
     if (command.kind === "models") return this.listModels();
     if (command.kind === "threads") {
       const roots = project.roots ?? [project.path];
@@ -275,7 +293,15 @@ export class RemoteCodex {
         for (const item of turn.items) {
           if (item.type === "userMessage") {
             const text = item.content?.filter(part => part.type === "text").map(part => part.text ?? "").join("\n");
-            if (text) messages.set(item.id, {id: item.id, role: "user", text: text.slice(0, 16_000)});
+            const files = (item.content ?? []).flatMap(part => {
+              if (!part.path || !["localImage", "localAudio", "mention"].includes(part.type)) return [];
+              const path = projectReference(project.path, part.path);
+              return path ? [path] : [];
+            });
+            const image = item.content?.find(part => part.type === "image" && part.url && part.url.length <= 480000
+              && /^data:image\/(jpeg|png|webp);base64,/.test(part.url))?.url;
+            const label = text || (files.length || image ? "" : "附件请在电脑上查看");
+            if (item.content?.length) messages.set(item.id, {id: item.id, role: "user", text: label.slice(0, 16_000), files, image});
           } else if (item.type === "agentMessage" && item.text) {
             messages.set(item.id, {id: item.id, role: "assistant", text: item.text.slice(0, 16_000)});
           }
@@ -286,9 +312,20 @@ export class RemoteCodex {
       }
       const lines: Line[] = [];
       let budget = 100_000;
+      let imageBudget = 480000;
       for (const line of [...messages.values()].reverse()) {
         if (budget <= 0) break;
-        lines.unshift({...line, text: line.text.slice(0, budget)});
+        const files = new Set(line.files);
+        for (const match of line.text.matchAll(/\[[^\]\n]*\]\(([^)\n]+)\)/g)) {
+          const path = projectReference(project.path, match[1]);
+          if (path) files.add(path);
+        }
+        if (line.image && line.image.length > imageBudget) {
+          line.image = undefined;
+          line.text ||= "图片请在电脑上查看";
+        }
+        imageBudget -= line.image?.length ?? 0;
+        lines.unshift({...line, files: [...files].slice(0, 16), text: line.text.slice(0, budget)});
         budget -= line.text.length;
       }
       const latest = turns.at(-1);
@@ -316,6 +353,10 @@ export class RemoteCodex {
           throw Error("当前电脑不支持所选模型或推理强度，请重新选择。");
         if (!allowed()) throw Error("远程连接已暂停。");
       }
+      const attachments = command.attachment ? await attachmentInput(project.path, command.attachment) : [];
+      const text = command.attachment
+        ? command.text + "\n\n[" + command.attachment.split("/").pop() + "](" + command.attachment + ")"
+        : command.text;
       let id = command.threadId;
       let title = command.text.slice(0, 100);
       if (id) {
@@ -336,7 +377,7 @@ export class RemoteCodex {
       if (!allowed()) throw Error("远程连接已暂停。");
       await this.rpc("turn/start", {threadId: id, clientUserMessageId: command.id,
         model: command.model, effort: command.effort,
-        input: [{type: "text", text: command.text, text_elements: []},
+        input: [{type: "text", text, text_elements: []}, ...attachments,
           ...(command.image ? [{type: "image", url: command.image}] : [])]});
       this.recent.set(id, {title, projectId: project.id});
       return {id, title};

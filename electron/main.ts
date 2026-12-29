@@ -41,7 +41,7 @@ import {
 import { RemoteBridgeServer } from "./cloud/remote-bridge-server.js";
 import { FailureFeedbackOutbox } from "./cloud/failure-feedback.js";
 import { performServiceSwitch } from "./service-switcher.js";
-import { prepareOfficialClientConnection, restartOfficialClientForProfile } from "./official-client-flow.js";
+import { configureDesktopOnStartup, restoreSignedOutProfile, prepareOfficialClientConnection, restartOfficialClientForProfile } from "./official-client-flow.js";
 import { RemoteConnection } from "./remote-connection.js";
 
 const bridgeHome = join(process.env.USERPROFILE ?? "", ".copilot-bridge", "profiles", "bridge", "codex-home");
@@ -126,7 +126,7 @@ const remoteConnection = new RemoteConnection({
   file: join(app.getPath("userData"), "remote-connection.json"),
   shim: app.isPackaged ? join(process.resourcesPath, "codex-shim.exe")
     : join(app.getAppPath(), "tools", "codex-shim", "codex-shim.exe"),
-  cloud: cloudClient, vault: localCredentials, siteOrigin: new URL(cloudBaseUrl).origin,
+  cloud: cloudClient, siteOrigin: new URL(cloudBaseUrl).origin,
   launchChatGpt: () => chatGptManager.launch(),
 });
 const supportMail=new SupportMail();
@@ -222,6 +222,8 @@ const isIsolatedTestInstance = process.argv.some((argument) =>
   argument.startsWith("--user-data-dir="),
 );
 
+const bridgeStartedAt = Date.now() - process.uptime() * 1000;
+const manageDesktop = process.platform === "win32" && !isIsolatedTestInstance;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
@@ -240,7 +242,21 @@ function runtimePathForCurrentBuild(): string {
     : join(app.getAppPath(), "node_modules", "@github", "copilot-win32-x64", "copilot.exe");
 }
 
+let launcherSetup: Promise<void> | undefined;
+function ensureDesktopLauncher(): Promise<void> {
+  if (!manageDesktop) return Promise.resolve();
+  launcherSetup ??= remoteConnection.configureLauncher().catch(error => {
+    launcherSetup = undefined;
+    throw error;
+  });
+  return launcherSetup;
+}
+
 function sendChatGptStatus(status: ChatGptStatus): void {
+  if (status.state === "INSTALLED") {
+    // A first installation can complete after the initial launcher probe.
+    void ensureDesktopLauncher().catch(() => logDiagnostic("Desktop launcher setup unavailable"));
+  }
   broadcast("chatgpt:status", status);
 }
 
@@ -513,6 +529,13 @@ app.whenReady().then(async () => {
       writeSettings:next=>settingsStore.write(next),
     });
   }catch(error){legacyRestoreFailed=true;logDiagnostic(`Legacy connection restore failed: ${error instanceof Error?error.message:String(error)}`);}
+  if (manageDesktop && !legacyRestoreFailed) {
+    await restoreSignedOutProfile({
+      getProfile: () => profileStore.getStatus(),
+      hasSession: async () => Boolean(cloudTokens.getAccessToken() || await cloudTokens.readRefreshToken()),
+      restoreOriginal: () => profileStore.activate("original"),
+    }).catch(() => logDiagnostic("Could not verify signed-out desktop profile"));
+  }
   currentSettings = settings;
   await prepareBridgeEnvironment().catch(error=>logDiagnostic(`Local gateway initialization failed: ${error instanceof Error?error.name:'UnknownError'}`));
   applyTheme(settings.theme);
@@ -533,12 +556,12 @@ app.whenReady().then(async () => {
     },
   });
   let restarting: Promise<ProfileStatus> | undefined;
-  function restartOfficial(stillNeeded = () => true) {
+  function restartOfficial(stillNeeded = () => true, expectedStart?: number) {
     restarting ??= restartOfficialClientForProfile({
       prepare: prepareOfficialConnection,
       restart: async () => {
         if (!stillNeeded()) throw Error("已取消本次远程连接重启。");
-        await chatGptManager.restart();
+        await chatGptManager.restart(expectedStart);
       },
       acknowledge: () => profileStore.acknowledgeRestart(),
     }).then(status => {
@@ -547,12 +570,22 @@ app.whenReady().then(async () => {
     }).finally(() => {restarting = undefined;});
     return restarting;
   }
-  remoteConnection.start();
+  if (manageDesktop) {
+    void configureDesktopOnStartup({
+      bridgeStartedAt,
+      configureLauncher: ensureDesktopLauncher,
+      detect: () => chatGptManager.detect(),
+      restart: startedAt => restartOfficial(() => !isQuitting, startedAt),
+    }).catch(error => {
+      logDiagnostic("Desktop startup integration failed: " + (error instanceof Error ? error.message : "unknown"));
+    }).finally(() => remoteConnection.start());
+  } else {
+    remoteConnection.start();
+  }
   app.once("before-quit", () => remoteConnection.close());
   ipcMain.handle("remote:status", () => remoteConnection.status());
-  ipcMain.handle("remote:open", (_event, channel: unknown, renew: unknown) => {
-    if (channel !== "web" && channel !== "feishu") throw Error("请选择网页或飞书。");
-    return remoteConnection.openChannel(channel, renew === true, restartOfficial);
+  ipcMain.handle("remote:open", (_event, renew: unknown) => {
+    return remoteConnection.openWeb(renew === true, restartOfficial);
   });
   ipcMain.handle("remote:project-enabled", (_event, id: string, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw Error("项目状态无效。");
@@ -560,8 +593,6 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("remote:approve", (_event, id: string, approved: boolean) => remoteConnection.approve(id, approved));
   ipcMain.handle("remote:revoke", (_event, id?: string) => remoteConnection.revoke(id));
-  ipcMain.handle("remote:feishu-reconnect", () => remoteConnection.reconnectFeishu());
-  ipcMain.handle("remote:feishu-unlink", () => remoteConnection.unlinkFeishu());
   ipcMain.handle("app:version", () => app.getVersion());
   ipcMain.handle('invite:message', async () => {
   const [summary,configuration]=await Promise.all([cloudClient.getReferralSummary(),cloudClient.getClientConfig().catch(()=>null)]);
@@ -613,7 +644,11 @@ ipcMain.handle('update:status', () => updater.status);
       ? { state: "NOT_INSTALLED", message: "已取消安装包下载。商店安装不受影响，完成后会自动检测。" }
       : { state: "INSTALLING", step: "INSTALLING", message: "Windows 正在完成安装，请稍候；关闭此窗口不会中止系统安装。" });
   });
-  ipcMain.handle("chatgpt:launch", async () => {await prepareOfficialConnection();await chatGptManager.launch();});
+  ipcMain.handle("chatgpt:launch", async () => {
+    await ensureDesktopLauncher().catch(() => logDiagnostic("Launching official desktop without Bridge integration"));
+    await prepareOfficialConnection();
+    await chatGptManager.launch();
+  });
   ipcMain.handle("chatgpt:restart", () => restartOfficial());
   ipcMain.handle("diagnostics:get", async () => ({
     appVersion: app.getVersion(),
@@ -666,6 +701,9 @@ ipcMain.handle('update:status', () => updater.status);
   ipcMain.handle("cloud:logout", async () => {
     await remoteConnection.logout();
     const status = await cloudFoundation.logout();
+    if (manageDesktop && (await profileStore.getStatus()).activeProfile === "bridge") {
+      broadcast("profile:status", await profileStore.activate("original"));
+    }
     broadcast("cloud:status", status);
     return status;
   });

@@ -3,9 +3,7 @@ import {readFile, rename, stat, writeFile} from "node:fs/promises";
 import {basename, join, normalize} from "node:path";
 import {z} from "zod";
 import type {HttpCloudClient} from "./cloud/http-cloud-client.js";
-import type {WindowsCredentialManager} from "./cloud/token-store.js";
 import {RemoteCodex, resolveProject, type RemoteLaunchStatus, type RemoteOperation, type RemoteProject} from "./remote-codex.js";
-import {RemoteFeishu} from "./remote-feishu.js";
 import {WindowsUserEnvironment} from "./windows-user-environment.js";
 
 const projectSchema = z.object({id: z.uuid(), name: z.string(), path: z.string(), profile: z.string(),
@@ -52,12 +50,18 @@ const session = z.object({id, browserName: z.string(), expiresAt: z.string()});
 const commandId = {id, projectId: id};
 const commandSchema = z.discriminatedUnion("kind", [
   z.object({id, kind: z.literal("launch")}).strict(),
+  z.object({...commandId, kind: z.literal("files"), folder: z.string().max(1024)}),
+  z.object({...commandId, kind: z.literal("download"), path: z.string().max(1024),
+    offset: z.int().nonnegative(), stamp: z.number()}),
+  z.object({...commandId, kind: z.literal("upload"), uploadId: id, name: z.string().max(160),
+    offset: z.int().nonnegative(), size: z.int().positive().max(104857600), data: z.base64().max(699052)}),
   z.object({...commandId, kind: z.literal("models")}),
   z.object({...commandId, kind: z.literal("threads")}),
   z.object({...commandId, kind: z.literal("read"), threadId: id}),
   z.object({...commandId, kind: z.literal("stop"), threadId: id}),
   z.object({...commandId, kind: z.literal("send"), threadId: id.optional(), text: z.string().trim().min(1).max(16_000),
     model: z.string().min(1).max(160).optional(), effort: z.string().min(1).max(32).optional(),
+    attachment: z.string().max(512).optional(),
     image: z.string().max(480000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/).optional()}),
 ]);
 const pollSchema = z.object({requests: z.array(request).optional(), sessions: z.array(session).optional(),
@@ -70,7 +74,7 @@ const matches = (a: string, b: string) => normalize(a).toLowerCase() === normali
 type Restart = (stillNeeded: () => boolean) => Promise<unknown>;
 type Options = {
   codexHome?: string;
-  file: string; shim: string; cloud: HttpCloudClient; vault: WindowsCredentialManager;
+  file: string; shim: string; cloud: HttpCloudClient;
   siteOrigin: string | null;
   launchChatGpt: () => Promise<void>;
 };
@@ -82,7 +86,6 @@ export class RemoteConnection {
   private notification: Promise<unknown> = Promise.resolve();
   private readonly options: Options;
   private readonly codex: RemoteCodex;
-  private readonly feishu: RemoteFeishu;
   private readonly environment = new WindowsUserEnvironment();
   private readonly shimSettings = new WindowsUserEnvironment("HKCU\\Software\\CopilotBridge\\Remote");
   private readonly loading: Promise<void>;
@@ -101,6 +104,12 @@ export class RemoteConnection {
   private generation = 0;
   private launcherConfigured = false;
   private launchUntil = 0;
+  private backgroundLaunch = false;
+  private nextRepair = 0;
+  private disconnectedSince = 0;
+  private publishedProjects = new Set<string>();
+  private publishedConnection = -1;
+  private publishedUntil = 0;
   private catalog: RemoteProject[] = [];
   private catalogProfile = "";
   private catalogLive = false;
@@ -112,9 +121,6 @@ export class RemoteConnection {
   constructor(options: Options) {
     this.options = options;
     this.codex = new RemoteCodex(options.shim);
-    this.feishu = new RemoteFeishu(options.vault, () => this.available(),
-      (command, permitted) => this.perform(command, permitted), () => options.cloud.getCachedUserId(),
-      () => this.launchStatus());
     this.loading = readFile(options.file, "utf8").then(raw => {
       this.settings = settingsSchema.parse(JSON.parse(raw));
     }).catch(error => {
@@ -140,7 +146,6 @@ export class RemoteConnection {
     this.restartIssue = "";
     this.connectionIssue = "";
     this.codex.disconnect();
-    this.feishu.setAccount(user);
     this.requests = [];
     this.sessions = [];
     this.pair = null;
@@ -148,6 +153,10 @@ export class RemoteConnection {
     this.sent.clear();
     this.launcherConfigured = false;
     this.launchUntil = 0;
+    this.backgroundLaunch = false;
+    this.nextRepair = 0;
+    this.disconnectedSince = 0;
+    this.publishedProjects.clear();
     this.catalog = [];
     this.catalogProfile = "";
     this.catalogUntil = 0;
@@ -277,8 +286,8 @@ export class RemoteConnection {
     this.updateProjectChoices();
     return {
       ready: this.codex.ready,
-      profilePath: this.codex.profile ?? this.options.codexHome,
       restarting: !this.codex.ready && !!this.restartTask,
+      retryNeeded: !this.codex.ready && (Boolean(this.restartIssue) || this.launchStatus() === "failed"),
       connectionIssue: this.codex.ready ? "" : this.restartIssue || (this.launchUntil > Date.now()
         ? "正在连接 ChatGPT…" : this.connectionIssue),
       preview: !this.codex.ready || !this.catalogLive,
@@ -287,39 +296,66 @@ export class RemoteConnection {
         && (this.catalogConnection !== this.codex.connectionVersion || this.catalog.length === 0),
       projectsError: this.catalogConnection === this.codex.connectionVersion && this.catalogFailed,
       webState: this.webState,
+      webReady: this.preferences.web && this.webState === "ready" && Date.now() < this.publishedUntil
+        && this.publishedConnection === this.codex.connectionVersion
+        && this.available().some(project => this.publishedProjects.has(project.id)),
       pair: this.pair && Date.parse(this.pair.expiresAt) > Date.now() ? this.pair : null,
       requests: this.requests.filter(item => Date.parse(item.expiresAt) > Date.now()),
       sessions: this.sessions.filter(item => Date.parse(item.expiresAt) > Date.now()),
-      feishu: this.feishu.status,
       error: this.error,
     };
   }
 
-  private async prepareCodex() {
+  // Local desktop integration works before cloud authentication and after logout.
+  configureLauncher() {
+    return this.mutate(async () => {
+      if (this.closed) return;
+      await this.prepareCodex(false, true);
+      await this.notification;
+    });
+  }
+
+  private async prepareCodex(background = false, verify = false) {
     const existing = await this.environment.read(envName);
-    if (existing && matches(existing, this.options.shim)) {
+    const configured = Boolean(existing && matches(existing, this.options.shim));
+    if (configured && !verify) {
       this.launcherConfigured = true;
       return;
+    }
+    // Respect an unrelated CLI explicitly selected outside Bridge.
+    if (background && existing && basename(existing).toLowerCase() !== "codex-shim.exe") {
+      throw Error("Codex 启动路径已更改，请在远程连接中重新连接。");
     }
     await this.codex.shim("--bridge-probe").catch(() => {
       throw Error("当前 Codex 版本或安装方式暂不支持远程连接。");
     });
-    const previous = await this.shimSettings.read("PreviousCodexCliPath");
-    try {
-      await this.shimSettings.write("PreviousCodexCliPath", existing);
-      await this.environment.write(envName, this.options.shim);
-    } catch {
-      await this.shimSettings.write("PreviousCodexCliPath", previous).catch(() => {});
-      throw Error("无法保存本机 Codex 远程设置，请检查 Windows 当前用户的设置权限后重试。");
-    }
+    if (!configured) await this.installLauncher(existing);
     this.launcherConfigured = true;
     // A busy window can delay the broadcast after the registry write has already succeeded.
     this.notification = this.codex.shim("--bridge-notify").catch(() => {});
   }
 
-  // Only a local channel open may restart ChatGPT. Polls and QR renewals never do.
+  private async installLauncher(existing: string | null) {
+    const previous = await this.shimSettings.read("PreviousCodexCliPath");
+    try {
+      if (existing && basename(existing).toLowerCase() !== "codex-shim.exe") {
+        await this.shimSettings.write("PreviousCodexCliPath", existing);
+      }
+      await this.environment.write(envName, this.options.shim);
+    } catch {
+      await this.shimSettings.write("PreviousCodexCliPath", previous).catch(() => {});
+      throw Error("无法保存本机 Codex 远程设置，请检查 Windows 当前用户的设置权限后重试。");
+    }
+  }
+
+  // Polls and QR renewals never restart the desktop.
   private async ensureConnected(restart: Restart) {
-    if (this.codex.ready || this.restartTask || this.launchUntil > Date.now()) return;
+    if (this.codex.ready || this.restartTask) return;
+    if (this.backgroundLaunch) {
+      this.backgroundLaunch = false;
+      this.launchUntil = 0;
+    }
+    if (this.launchUntil > Date.now()) return;
     const generation = this.generation;
     const current = () => !this.closed && generation === this.generation
       && this.account === this.options.cloud.getCachedUserId();
@@ -361,7 +397,7 @@ export class RemoteConnection {
     });
   }
 
-  openChannel(channel: "web" | "feishu", renew: boolean, restart: Restart) {
+  openWeb(renew: boolean, restart: Restart) {
     return this.mutate(async () => {
       const account = this.requireAccount();
       const generation = this.generation;
@@ -372,7 +408,6 @@ export class RemoteConnection {
       if (!renew) await this.ensureConnected(restart);
       if (!active()) throw Error("远程连接账号已变化。");
       this.panelUntil = Date.now() + 10_000;
-      if (channel === "feishu") return this.feishu.begin();
       if (!renew && (this.requests.some(item => Date.parse(item.expiresAt) > Date.now()) ||
         (this.pair && Date.parse(this.pair.expiresAt) > Date.now()))) return;
       const pair = await this.options.cloud.remoteWorkspace("pair", pairSchema, {});
@@ -411,6 +446,11 @@ export class RemoteConnection {
 
   private async disableWeb() {
     this.preferences.web = false;
+    if (this.backgroundLaunch) {
+      this.backgroundLaunch = false;
+      this.launchUntil = 0;
+    }
+    this.publishedProjects.clear();
     this.requests = [];
     this.sessions = [];
     this.pair = null;
@@ -419,27 +459,13 @@ export class RemoteConnection {
     await this.options.cloud.remoteWorkspace("revoke", ok, {});
   }
 
-  reconnectFeishu() {
-    return this.mutate(async () => {
-      this.requireAccount();
-      this.feishu.reconnect();
-    });
-  }
-
-  unlinkFeishu() {
-    return this.mutate(async () => {
-      this.requireAccount();
-      await this.feishu.unlink();
-    });
-  }
-
   async logout() {
     await this.mutate(async () => {
       const account = this.options.cloud.getCachedUserId();
       if (!account) return;
       this.syncAccount(account);
       this.preferences.web = false;
-      await Promise.allSettled([this.save(), this.feishu.unlink()]);
+      await this.save().catch(() => {this.error = "无法保存远程连接设置。";});
       this.syncAccount("");
     });
   }
@@ -457,32 +483,76 @@ export class RemoteConnection {
     if (!user) return;
     const generation = this.generation;
     const panel = this.panelUntil > Date.now();
-    const online = this.preferences.web;
-    const needsCodex = online || panel || this.feishu.status.bound;
-    const registry = needsCodex ? await this.environment.read(envName) : null;
-    if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;
-    const canConnect = Boolean(registry && matches(registry, this.options.shim));
-    this.launcherConfigured = canConnect;
-    if (canConnect && !this.codex.ready) {
+    if (!this.preferences.web && !panel) {
+      if (this.codex.ready) this.codex.disconnect();
+      this.launcherConfigured = false;
+      this.disconnectedSince = 0;
+      return;
+    }
+    const current = () => !this.closed && generation === this.generation && this.options.cloud.getCachedUserId() === user;
+    const registry = await this.environment.read(envName);
+    if (!current()) return;
+    this.launcherConfigured = Boolean(registry && matches(registry, this.options.shim));
+    if (this.preferences.web && !this.launcherConfigured && Date.now() >= this.nextRepair) {
+      this.nextRepair = Date.now() + 30_000;
+      await this.mutate(async () => {
+        if (current() && this.preferences.web) await this.prepareCodex(true);
+      }).catch(error => {
+        if (current()) this.connectionIssue = error.message;
+      });
+      if (!current()) return;
+    }
+    // A running runtime can still be reachable after a launcher path change.
+    if (!this.codex.ready) {
       try {
         await this.codex.connect();
-        this.connectionIssue = "";
-      } catch (error) {
-        this.connectionIssue = error instanceof Error && error.message === "无法建立本机 Codex 连接。"
-          ? "检测到 Codex，但连接失败。请重新打开远程连接重试。"
-          : "暂未连接到 ChatGPT，请重新打开远程连接重试。";
+      } catch {
+        if (!current()) return;
+        if (this.launcherConfigured) this.connectionIssue = "正在重连本机 Codex…";
       }
-    } else if (!canConnect && this.codex.ready) this.codex.disconnect();
-    if (this.codex.ready) {this.launchUntil = 0; this.restartIssue = "";}
-    if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;
+    }
+    if (!current()) return;
+    if (this.codex.ready) {
+      this.disconnectedSince = 0;
+      this.backgroundLaunch = false;
+      this.launchUntil = 0;
+      this.restartIssue = "";
+      this.connectionIssue = "";
+    } else if (this.preferences.web && this.launcherConfigured && !this.restartTask && !this.restartIssue) {
+      this.disconnectedSince ||= Date.now();
+      // Give an already starting desktop time to publish its runtime. Background
+      // recovery only activates the app, never stops a running desktop.
+      if (Date.now() - this.disconnectedSince >= 5000 && !this.launchUntil) {
+        this.backgroundLaunch = true;
+        this.launchUntil = Date.now() + 50_000;
+        void this.notification.then(async () => {
+          if (current() && this.backgroundLaunch && this.preferences.web && !this.codex.ready && !this.restartTask) {
+            await this.options.launchChatGpt();
+          }
+        }).catch(() => {
+          if (current() && this.backgroundLaunch && !this.codex.ready) this.launchUntil = Date.now();
+        });
+      }
+      if (this.launchUntil && this.launchUntil <= Date.now()) {
+        this.connectionIssue = "未能连接本机 Codex，请重试连接。";
+      }
+    }
     this.updateProjectChoices();
+    const online = this.preferences.web;
     if (!online && !panel) return;
+    const connection = this.codex.connectionVersion;
+    const projects = online ? this.available().map(({id, name}) => ({id, name})) : [];
+    const publishedAt = Date.now();
     const response = await this.options.cloud.remoteWorkspace("poll", pollSchema, {
-      online, composer: true, ready: this.codex.ready, includeAccounts: panel,
-      launch: online && canConnect ? this.launchStatus() ?? "available" : null,
-      projects: online ? this.available().map(({id, name}) => ({id, name})) : [],
+      online, files: true, composer: true, ready: this.codex.ready, includeAccounts: panel,
+      stage: this.connectionStage(),
+      launch: online && this.launcherConfigured ? this.launchStatus() ?? "available" : null,
+      projects,
     });
     if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;
+    this.publishedProjects = new Set(projects.map(project => project.id));
+    this.publishedConnection = connection;
+    this.publishedUntil = publishedAt + 16_000;
     this.webState = "ready";
     if (response.requests) this.requests = response.requests;
     if (response.sessions) this.sessions = response.sessions;
@@ -495,6 +565,18 @@ export class RemoteConnection {
       this.sent.set(command.id, time);
       void this.execute(command, user, generation);
     }
+  }
+
+  private connectionStage() {
+    if (this.codex.ready) {
+      if (this.catalogFailed) return "projects_failed";
+      if (!this.catalogLive || this.catalogConnection !== this.codex.connectionVersion) return "syncing";
+      return "connected";
+    }
+    if (!this.launcherConfigured) return "launcher_missing";
+    if (this.restartIssue || (this.launchUntil && this.launchUntil <= Date.now())) return "launch_failed";
+    if (this.restartTask || this.launchUntil > Date.now()) return "starting";
+    return "waiting_runtime";
   }
 
   private launchStatus(): RemoteLaunchStatus {
@@ -511,6 +593,7 @@ export class RemoteConnection {
     if (this.restartTask || this.launchUntil > Date.now()) return {starting: true};
     const generation = this.generation;
     this.launchUntil = Date.now() + 50_000;
+    this.backgroundLaunch = false;
     void this.options.launchChatGpt().catch(() => {
       if (generation === this.generation) this.launchUntil = Date.now();
     });
@@ -524,7 +607,10 @@ export class RemoteConnection {
     const project = this.available().find(item => item.id === command.projectId);
     const allowed = () => signedIn() && this.available().some(item => item.id === command.projectId);
     if (!project || !allowed()) throw Error("此项目未开放或本机 Codex 尚未连接。");
-    const result = await this.codex.perform(project, command, allowed);
+    const result = await this.codex.perform(project, command, allowed).catch(error => {
+      if (error?.syscall) throw Error("无法读取或保存文件，请检查项目权限及可用空间。");
+      throw error;
+    });
     if (!allowed()) throw Error("此项目的远程访问权限已变化。");
     return result;
   }

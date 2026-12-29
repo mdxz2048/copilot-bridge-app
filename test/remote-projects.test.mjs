@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import {WebSocketServer} from 'ws';
 import { RemoteConnection } from '../dist-electron/remote-connection.js';
 import { RemoteCodex } from '../dist-electron/remote-codex.js';
 
@@ -21,7 +22,7 @@ test('remote grants apply only to projects returned by the currently connected C
   const polls = [];
   const bridge = new RemoteConnection({file, shim: 'fixture-shim', cloud: {getCachedUserId: () => account,
     remoteWorkspace: async (_path, _schema, body) => {polls.push(body); return {commands: []};}},
-    vault: {read: async () => null}, siteOrigin: null, launchChatGpt: async () => {}});
+    siteOrigin: null, launchChatGpt: async () => {}});
   let connected = false;
   let chatGptStarted = false;
   let projects = [];
@@ -43,9 +44,11 @@ test('remote grants apply only to projects returned by the currently connected C
     projects = [{id: 'current', name: 'Current project', paths: [existing]}];
     assert.deepEqual((await sync()).projects, [{id: saved[0].id, name: 'Current project', path: existing, enabled: true}]);
     await bridge.poll();
+    assert.equal((await bridge.status()).webReady, true);
     assert.deepEqual(polls.at(-1).projects, [{id: saved[0].id, name: 'Current project'}]);
     assert.deepEqual(bridge.available().map(project => project.codexId), ['current']);
     await bridge.setProjectEnabled(saved[0].id, false);
+    assert.equal((await bridge.status()).webReady, false);
     await bridge.setProjectEnabled(saved[0].id, true);
     projects[0].paths = [existing, newRoot];
     assert.equal((await sync()).projects[0].enabled, false);
@@ -75,7 +78,7 @@ test('offline preview follows desktop order and cannot grant or publish access',
   const home = await realpath(await mkdtemp(join(tmpdir(), 'bridge-preview-')));
   const account = randomUUID();
   const bridge = new RemoteConnection({file: join(home, 'permissions.json'), codexHome: home,
-    shim: 'fixture', cloud: {getCachedUserId: () => account}, vault: {read: async () => null},
+    shim: 'fixture', cloud: {getCachedUserId: () => account},
     siteOrigin: null, launchChatGpt: async () => {}});
   try {
     const rootPaths = [home];
@@ -196,51 +199,49 @@ async function disconnectedBridge(t) {
         expiresAt: new Date(Date.now()+240000).toISOString(),
       },
     },
-    vault: {read: async () => null},
     launchChatGpt: async () => {},
   });
   bridge.environment = {read: async () => 'fixture'};
   bridge.codex = {ready:false, profile:null, connectionVersion:0, disconnect(){},
     async connect(){throw Error('offline');}};
-  bridge.feishu.begin = async () => {};
   t.after(async () => {bridge.close(); await rm(folder,{recursive:true,force:true});});
   await bridge.status();
   return bridge;
 }
 
-test('opening a channel attaches to an existing runtime without restarting', async t => {
+test('opening web pairing attaches to an existing runtime without restarting', async t => {
   const bridge = await disconnectedBridge(t);
   bridge.codex.connect = async () => {bridge.codex.ready = true;};
   const restart = t.mock.fn();
-  await bridge.openChannel('web',false,restart);
+  await bridge.openWeb(false, restart);
   assert.equal((await bridge.status()).ready,true);
   assert.equal(restart.mock.callCount(),0);
 });
 
-test('one restart across channel switches, QR renewal and reconnect polling', async t => {
+test('one restart across repeated opens, QR renewal and reconnect polling', async t => {
   const bridge = await disconnectedBridge(t);
   const gate = Promise.withResolvers();
   const restart = t.mock.fn(() => gate.promise);
   await bridge.poll();
-  await bridge.openChannel('web',true,restart);
+  await bridge.openWeb(true, restart);
   assert.equal(restart.mock.callCount(),0);
-  await bridge.openChannel('web',false,restart);
+  await bridge.openWeb(false, restart);
   const status = await bridge.status();
   assert.ok(status.pair);
   assert.equal(status.restarting,true);
-  await bridge.openChannel('feishu',false,restart);
+  await bridge.openWeb(false, restart);
   await bridge.poll();
   gate.resolve();
   await bridge.restartTask;
   assert.equal((await bridge.status()).restarting,false);
-  await bridge.openChannel('web',false,restart);
+  await bridge.openWeb(false, restart);
   assert.equal(restart.mock.callCount(),1);
 });
 
 test('restart errors leave pairing available and do not cause automatic retries', async t => {
   const bridge = await disconnectedBridge(t);
   const restart = t.mock.fn(async () => {throw Error('启动失败');});
-  await bridge.openChannel('web',false,restart);
+  await bridge.openWeb(false, restart);
   await bridge.poll();
   const status = await bridge.status();
   assert.ok(status.pair);
@@ -254,9 +255,148 @@ test('account changes cancel a restart waiting for the environment broadcast', a
   const gate = Promise.withResolvers();
   bridge.notification = gate.promise;
   const restart = t.mock.fn();
-  await bridge.openChannel('feishu',false,restart);
+  await bridge.openWeb(false, restart);
   bridge.options.cloud.getCachedUserId = () => null;
   gate.resolve();
   await bridge.restartTask;
   assert.equal(restart.mock.callCount(),0);
+});
+
+test('restored web access repairs a missing launcher and activates once per outage', async t => {
+  const bridge = await disconnectedBridge(t);
+  let path = null;
+  bridge.environment = {
+    read: async () => path,
+    write: async (_, value) => {path = value;},
+  };
+  bridge.shimSettings = {read: async () => null, write: async () => {}};
+  bridge.codex.shim = async () => {};
+  const launch = t.mock.fn(async () => {});
+  bridge.options.launchChatGpt = launch;
+  await bridge.poll();
+  assert.equal(path, null);
+  bridge.preferences.web = true;
+  await bridge.poll();
+  assert.equal(path, 'fixture');
+  assert.equal(launch.mock.callCount(), 0);
+  bridge.disconnectedSince = Date.now() - 6000;
+  await bridge.poll();
+  await bridge.poll();
+  assert.equal(launch.mock.callCount(), 1);
+  bridge.codex.ready = true;
+  await bridge.poll();
+  assert.equal((await bridge.status()).ready, true);
+  bridge.codex.ready = false;
+  await bridge.poll();
+  bridge.disconnectedSince = Date.now() - 6000;
+  await bridge.poll();
+  assert.equal(launch.mock.callCount(), 2);
+});
+
+test('a desktop that starts during the grace period is attached without activation', async t => {
+  const bridge = await disconnectedBridge(t);
+  bridge.preferences.web = true;
+  const launch = t.mock.fn();
+  bridge.options.launchChatGpt = launch;
+  await bridge.poll();
+  bridge.disconnectedSince = Date.now() - 6000;
+  bridge.codex.connect = async () => {bridge.codex.ready = true;};
+  await bridge.poll();
+  assert.equal(launch.mock.callCount(), 0);
+  assert.equal((await bridge.status()).ready, true);
+});
+
+test('recovery honors an unrelated custom CLI and cancels activation on logout', async t => {
+  const bridge = await disconnectedBridge(t);
+  bridge.preferences.web = true;
+  bridge.environment.read = async () => 'other.exe';
+  await bridge.poll();
+  assert.match((await bridge.status()).connectionIssue, /启动路径/);
+  bridge.environment.read = async () => 'fixture';
+  const gate = Promise.withResolvers();
+  bridge.notification = gate.promise;
+  const launch = t.mock.fn();
+  bridge.options.launchChatGpt = launch;
+  bridge.disconnectedSince = Date.now() - 6000;
+  await bridge.poll();
+  bridge.options.cloud.getCachedUserId = () => null;
+  gate.resolve();
+  await bridge.poll();
+  assert.equal(launch.mock.callCount(), 0);
+});
+
+test('an unresponsive loopback connection is dropped and can reconnect', async t => {
+  const server = new WebSocketServer({host: '127.0.0.1', port: 0, autoPong: false});
+  const codex = new RemoteCodex('fixture');
+  t.after(() => {
+    codex.disconnect();
+    for (const socket of server.clients) socket.terminate();
+    server.close();
+  });
+  await new Promise(resolve => server.once('listening', resolve));
+  server.on('connection', socket => socket.on('message', data => {
+    const {method, id} = JSON.parse(data.toString());
+    if (method === 'initialize') socket.send(JSON.stringify({id, result: {}}));
+  }));
+  codex.shim = async () => JSON.stringify({
+    url: 'ws://127.0.0.1:' + server.address().port,
+    token: Buffer.from('a'.repeat(64)).toString('base64'),
+    profile: tmpdir(), pid: process.pid,
+  });
+  t.mock.timers.enable({apis: ['setInterval']});
+  await codex.connect();
+  assert.equal(codex.ready, true);
+  t.mock.timers.tick(10000);
+  assert.equal(codex.ready, true);
+  t.mock.timers.tick(10000);
+  assert.equal(codex.ready, false);
+  await codex.connect();
+  assert.equal(codex.ready, true);
+});
+
+test('launcher setup works signed out, preserves the previous path and never pairs', async t => {
+  const bridge = await disconnectedBridge(t);
+  bridge.options.cloud.getCachedUserId = () => null;
+  bridge.options.cloud.remoteWorkspace = t.mock.fn();
+  let path = 'custom-cli.exe';
+  let previous = null;
+  bridge.environment = {read: async () => path, write: async (_, next) => {path = next;}};
+  bridge.shimSettings = {read: async () => previous, write: async (_, next) => {previous = next;}};
+  const calls = [];
+  bridge.codex.shim = async command => {calls.push(command);};
+  await bridge.configureLauncher();
+  assert.equal(path, 'fixture');
+  assert.equal(previous, 'custom-cli.exe');
+  assert.deepEqual(calls, ['--bridge-probe', '--bridge-notify']);
+  await bridge.poll();
+  assert.equal(bridge.options.cloud.remoteWorkspace.mock.callCount(), 0);
+  await assert.rejects(bridge.status(), /登录/);
+});
+
+test('incompatible Codex leaves the original launch path intact', async t => {
+  const bridge = await disconnectedBridge(t);
+  bridge.environment = {read: async () => 'custom.exe', write: t.mock.fn()};
+  bridge.codex.shim = async () => {throw Error('unsupported');};
+  await assert.rejects(bridge.configureLauncher(), /不支持/);
+  assert.equal(bridge.environment.write.mock.callCount(), 0);
+});
+
+test('remote attachments round-trip in chunks within the selected project', async t => {
+  const {attachmentInput, fileCommand, projectReference} = await import('../dist-electron/remote-files.js');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'remote-files-')));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const data = Buffer.alloc(524288, 77);
+  const command = {kind:'upload', uploadId:randomUUID(), name:'测试 图.png', size:data.length+1};
+  await fileCommand(root, {...command, offset:0, data:data.toString('base64')});
+  const {path} = await fileCommand(root, {...command, offset:data.length, data:'AQ=='});
+  assert.equal(projectReference(root, path), path);
+  assert.equal((await attachmentInput(root, path))[0].type, 'localImage');
+  const first = await fileCommand(root, {kind:'download', path, offset:0, stamp:0});
+  assert.equal(first.data, data.toString('base64'));
+  const last = await fileCommand(root, {kind:'download', path, offset:data.length, stamp:first.stamp});
+  assert.equal(last.data, 'AQ==');
+  assert.equal((await fileCommand(root, {kind:'files', folder:''}))[0].name, 'Bridge Files');
+  for (const invalid of ['../private.pdf', '.config/key.txt', 'C:/other.docx', 'secret.exe']) {
+    await assert.rejects(fileCommand(root, {kind:'download', path:invalid, offset:0, stamp:0}));
+  }
 });

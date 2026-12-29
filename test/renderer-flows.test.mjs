@@ -1033,37 +1033,37 @@ test('online notification refreshes cloud automatically without switching profil
  const app=await mountApp({initialSettings:{onboardingCompleted:true}});try{await app.networkOnline();assert.deepEqual(app.events,['refreshCloud']);}finally{await app.dispose();}
 });
 
-test("remote setup offers two channels and applies project checkboxes after scanning", async () => {
+test("remote setup shows the web QR only after an authorized project is published", async () => {
   const calls = [];
   const qr = {url: "https://example.test/remote#pair=fixture", expiresAt: new Date(Date.now() + 60000).toISOString()};
   const status = {
     ready: false, projectsLoading: false, projectsError: false, pair: null, requests: [], sessions: [], error: "",
     projects: [],
-    feishu: {state: "UNBOUND", bound: false, qr: null},
   };
   const app = await mountApp({initialCloudState: "AUTHENTICATED", activeProfile: "bridge", remoteApi: {
     remoteStatus: async () => structuredClone(status),
-    openRemoteChannel: async channel => {
-      calls.push(channel);
-      if (channel === "web") status.pair = qr;
-      if (channel === "feishu") status.feishu = {state: "WAITING", bound: false, qr};
+    openRemoteConnection: async () => {
+      calls.push("open");
+      status.pair = qr;
     },
     setRemoteProjectEnabled: async (id, enabled) => {
       calls.push([id, enabled]);
       status.projects[0].enabled = enabled;
+      status.webReady = enabled;
     },
   }});
   try {
+    assert.deepEqual(calls, []);
+    assert.equal(app.document.querySelector(".remote-qr"), null);
     await app.click("远程连接");
     assert.equal(app.document.querySelectorAll('button[aria-label="远程连接"]').length, 1);
     const modal = app.document.querySelector('[aria-label="远程连接"][role="dialog"]');
-    assert.deepEqual([...modal.querySelectorAll(".remote-tabs button")].map(button => button.textContent), ["飞书", "网页"]);
+    assert.ok(modal.querySelector('[aria-label="手机配对"]'));
     assert.doesNotMatch(modal.textContent, /切换联动|配置联动|生成网页二维码/);
     assert.equal(modal.querySelector('input[type="checkbox"]'), null);
-    assert.deepEqual(calls, []);
-    await app.click("网页");
-    assert.match(modal.textContent, /用手机相机扫码/);
-    assert.match(modal.textContent, /正在连接 ChatGPT/);
+    assert.deepEqual(calls, ["open"]);
+    assert.doesNotMatch(modal.textContent, /用手机相机扫码/);
+    assert.match(modal.textContent, /正在准备二维码/);
     assert.doesNotMatch(modal.textContent, /选择其他文件夹/);
     const project = '[aria-label="允许远程控制的项目"] input[type="checkbox"]';
     assert.equal(app.document.querySelector(project), null);
@@ -1073,14 +1073,52 @@ test("remote setup offers two channels and applies project checkboxes after scan
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.equal(app.document.querySelector(project).checked, false);
+    assert.doesNotMatch(modal.textContent, /用手机相机扫码/);
     await app.clickSelector(project);
-    assert.equal(app.document.querySelector(project).checked, true);
-    await app.click("飞书");
-    assert.match(modal.textContent, /使用飞书扫一扫/);
+    assert.match(modal.textContent, /用手机相机扫码/);
+    assert.equal(modal.querySelector(".remote-projects").open, true);
     assert.equal(app.document.querySelector(project).checked, true);
     await app.clickSelector(project);
     assert.equal(app.document.querySelector(project).checked, false);
-    assert.deepEqual(calls, ["web", ["fixture", true], "feishu", ["fixture", false]]);
+    assert.equal(modal.querySelector(".remote-qr"), null);
+    assert.deepEqual(calls, ["open", ["fixture", true], ["fixture", false]]);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("remote pairing confirms a browser, revokes it and closes after disabling remote access", async () => {
+  const calls = [];
+  const status = {
+    ready: true, webReady: true, projects: [{id: "p", name: "App", enabled: true}],
+    requests: [{id: "request", browserName: "Safari", comparison: "123456", createdAt: new Date().toISOString()}],
+    sessions: [],
+  };
+  const app = await mountApp({initialCloudState: "AUTHENTICATED", activeProfile: "original", remoteApi: {
+    remoteStatus: async () => structuredClone(status),
+    openRemoteConnection: async () => {},
+    approveRemotePair: async (id, approved) => {
+      calls.push([id, approved]);
+      status.requests = [];
+      status.sessions = [{id: "phone", browserName: "Safari", expiresAt: new Date(Date.now()+60000).toISOString()}];
+    },
+    revokeRemoteBrowser: async id => {
+      calls.push(id ?? "all");
+      status.sessions = [];
+    },
+  }});
+  try {
+    await app.click("远程连接");
+    assert.equal(app.document.querySelector(".remote-confirm output").textContent, "123456");
+    await app.click("允许此浏览器");
+    assert.match(app.text, /手机已授权/);
+    await app.clickSelector(".remote-manage:last-child summary");
+    await app.click("撤销");
+    await app.click("关闭远程连接");
+    assert.deepEqual(calls, [["request", true], "phone"]);
+    await app.click("确认关闭并撤销所有授权");
+    assert.deepEqual(calls, [["request", true], "phone", "all"]);
+    assert.equal(app.document.querySelector(".remote-modal"), null);
   } finally {
     await app.dispose();
   }

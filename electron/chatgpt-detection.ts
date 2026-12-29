@@ -4,7 +4,9 @@ export const officialChatGptDetectionScript = String.raw`
 function Test-OfficialChatGptRoot($root) {
   try {
     $manifestPath = Join-Path $root 'AppxManifest.xml'
-    if (-not (Test-Path -LiteralPath $manifestPath) -or -not (Test-Path -LiteralPath (Join-Path $root 'app\ChatGPT.exe'))) { return $false }
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'app\ChatGPT.exe')) -and
+        -not (Test-Path -LiteralPath (Join-Path $root 'app\Codex.exe'))) { return $false }
     [xml]$manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop
     $identity = $manifest.Package.Identity
     return $identity.Name -eq 'OpenAI.Codex' -and $identity.ProcessorArchitecture -eq 'x64' -and $identity.Publisher -eq 'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B'
@@ -26,14 +28,20 @@ $directoryPackage = Get-ChildItem -LiteralPath $windowsApps -Directory -Filter '
   Where-Object { Test-OfficialChatGptRoot $_.FullName } |
   Select-Object -First 1 -ExpandProperty Name
 $runningPackage = $null
-foreach ($process in @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue)) {
+$runningSince = $null
+foreach ($process in @(Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue)) {
   try {
-    if ($process.Path -notlike ($windowsApps + '\OpenAI.Codex_*_x64__2p2nqsd0c76g0\app\ChatGPT.exe')) { continue }
+    if ($process.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { continue }
+    if ($process.Path -notlike ($windowsApps + '\OpenAI.Codex_*_x64__2p2nqsd0c76g0\app\' + $process.ProcessName + '.exe')) { continue }
     $root = Split-Path (Split-Path $process.Path -Parent) -Parent
-    if (Test-OfficialChatGptRoot $root) { $runningPackage = Split-Path $root -Leaf; break }
+    $started = ([DateTimeOffset]$process.StartTime).ToUnixTimeMilliseconds()
+    if (($null -eq $runningSince -or $started -lt $runningSince) -and (Test-OfficialChatGptRoot $root)) {
+      $runningPackage = Split-Path $root -Leaf
+      $runningSince = $started
+    }
   } catch { }
 }
-[pscustomobject]@{ package = $package; app = $app; registered = $registered; registeredUsable = [bool]$registered; directoryPackage = $directoryPackage; runningPackage = $runningPackage } | ConvertTo-Json -Compress
+[pscustomobject]@{ package = $package; app = $app; registered = $registered; registeredUsable = [bool]$registered; directoryPackage = $directoryPackage; runningPackage = $runningPackage; runningSince = $runningSince } | ConvertTo-Json -Compress
 `;
 
 export function isOfficialChatGptPackageName(value: string | undefined): boolean {

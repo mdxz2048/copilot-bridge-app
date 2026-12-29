@@ -19,6 +19,7 @@ export interface ChatGptStatus {
   packageFamilyName?: string;
   version?: string;
   appId?: string;
+  runningSince?: number;
   step?: ChatGptInstallStep;
   downloadAvailable?: boolean;
 }
@@ -108,6 +109,7 @@ export class ChatGptManager {
         registeredUsable?: boolean;
         directoryPackage?: string;
         runningPackage?: string;
+        runningSince?: number;
       };
       this.onDiagnostic?.(
         `ChatGPT detection: package=${Boolean(parsed.package?.PackageFullName)} app=${Boolean(parsed.app?.AppID)} stdoutLength=${String(stdout.length)}`,
@@ -136,6 +138,8 @@ export class ChatGptManager {
         ...(packageFamilyName && { packageFamilyName }),
         ...(version && { version }),
         ...(appId && { appId }),
+        ...(runningUsable && parsed.runningSince && Number.isSafeInteger(parsed.runningSince)
+          && parsed.runningSince > 0 ? {runningSince: parsed.runningSince} : {}),
       };
     } catch (error) {
       this.onDiagnostic?.(
@@ -274,8 +278,11 @@ export class ChatGptManager {
     } finally {this.offlineInstalling=false;this.installing=false;this.offlineAbort=undefined;this.offlineSystemInstall=false;}
   }
 
-  async restart(): Promise<void> {
+  async restart(expectedStart?: number): Promise<void> {
     const status = await this.detect();
+    if (expectedStart !== undefined && status.runningSince !== expectedStart) {
+      throw Error("官方客户端已退出或重新启动，已取消重复重启。");
+    }
     if (status.state !== "INSTALLED" || !status.appId) throw new Error("尚未检测到可重启的 ChatGPT。");
     this.onDiagnostic?.("ChatGPT restart requested; Bridge remains running");
     try {

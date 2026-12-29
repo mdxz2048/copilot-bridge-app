@@ -66,12 +66,18 @@ func run(args []string) error {
 		}
 		return nil
 	}
-	if !isPersistentAppServer(args) {
-		cmd := process(path, args...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return cmd.Run()
+	if isPersistentAppServer(args) {
+		attached, err := serve(path, args)
+		if attached {
+			return err
+		}
+		// No desktop input has been consumed. Retry the official CLI with its
+		// original transport and arguments. Never replay an established session.
+		fmt.Fprintln(os.Stderr, "Copilot Bridge: using native Codex transport")
 	}
-	return serve(path, args)
+	cmd := process(path, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 func process(path string, args ...string) *exec.Cmd {
@@ -234,10 +240,10 @@ func publish(url string, token []byte, pid int) (string, error) {
 	return path, os.Rename(temp.Name(), path)
 }
 
-func serve(binary string, args []string) error {
+func serve(binary string, args []string) (bool, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return false, err
 	}
 	url := "ws://" + listener.Addr().String()
 	listener.Close()
@@ -245,11 +251,14 @@ func serve(binary string, args []string) error {
 	cmd := process(binary, serverArgs(args, url, sha256.Sum256(token))...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
-		return err
+		return false, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	defer cmd.Process.Kill()
+	go func() { done <- cmd.Wait(); close(done) }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-done
+	}()
 
 	header := http.Header{"Authorization": {"Bearer " + string(token)}}
 	dialer := websocket.Dialer{HandshakeTimeout: 900 * time.Millisecond}
@@ -257,7 +266,7 @@ func serve(binary string, args []string) error {
 	for deadline := time.Now().Add(12 * time.Second); time.Now().Before(deadline); time.Sleep(120 * time.Millisecond) {
 		select {
 		case <-done:
-			return errors.New("Codex exited before opening the local connection")
+			return false, errors.New("Codex exited before opening the local connection")
 		default:
 		}
 		conn, _, err = dialer.Dial(url, header)
@@ -266,7 +275,7 @@ func serve(binary string, args []string) error {
 		}
 	}
 	if conn == nil {
-		return errors.New("Codex local connection did not open")
+		return false, errors.New("Codex local connection did not open")
 	}
 	defer conn.Close()
 	if path, err := publish(url, token, cmd.Process.Pid); err == nil {
@@ -299,9 +308,9 @@ func serve(binary string, args []string) error {
 	}()
 	select {
 	case <-copyDone:
-		return nil
+		return true, nil
 	case err := <-done:
-		return err
+		return true, err
 	}
 }
 

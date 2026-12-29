@@ -42,12 +42,10 @@ function invoke(channel:string,...args:unknown[]):Promise<any> {
 
 contextBridge.exposeInMainWorld("copilotBridge", {
   remoteStatus: () => invoke("remote:status"),
-  openRemoteChannel: (channel: "web" | "feishu", renew?: boolean) => invoke("remote:open", channel, renew),
+  openRemoteConnection: (renew?: boolean) => invoke("remote:open", renew),
   setRemoteProjectEnabled: (id: string, enabled: boolean) => invoke("remote:project-enabled", id, enabled),
   approveRemotePair: (id: string, approved: boolean) => invoke("remote:approve", id, approved),
   revokeRemoteBrowser: (id?: string) => invoke("remote:revoke", id),
-  reconnectRemoteFeishu: () => invoke("remote:feishu-reconnect"),
-  unlinkRemoteFeishu: () => invoke("remote:feishu-unlink"),
   listBills:(page:number,kind:string)=>invoke('account:bills',page,kind),
   listConsumption:(range:string,deviceId?:string,page?:number)=>invoke('account:consumption',range,deviceId,page),
   getConsumption:(id:string)=>invoke('account:consumption-detail',id),

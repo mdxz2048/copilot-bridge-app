@@ -1,7 +1,7 @@
 {
   "name": "copilot-bridge-app",
   "private": true,
-  "version": "0.3.49",
+  "version": "0.3.50",
   "description": "Desktop profile switcher for ChatGPT Desktop and GitHub Copilot Bridge.",
   "author": "Copilot Bridge",
   "license": "UNLICENSED",
@@ -47,7 +47,6 @@
   },
   "dependencies": {
     "@github/copilot": "1.0.75",
-    "@larksuiteoapi/node-sdk": "^1.78.0",
     "copilot-sdk-proxy": "file:vendor/copilot-sdk-proxy",
     "qrcode.react": "4.2.0",
     "react": "^19.3.0",

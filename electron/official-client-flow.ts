@@ -17,3 +17,26 @@ export async function restartOfficialClientForProfile<T>(deps: {
   await deps.restart();
   return deps.acknowledge();
 }
+
+export async function restoreSignedOutProfile(deps: {
+  getProfile(): Promise<{activeProfile: "bridge" | "original"}>;
+  hasSession(): Promise<boolean>;
+  restoreOriginal(): Promise<unknown>;
+}) {
+  if ((await deps.getProfile()).activeProfile === "bridge" && !await deps.hasSession()) {
+    await deps.restoreOriginal();
+  }
+}
+
+export async function configureDesktopOnStartup(deps: {
+  bridgeStartedAt: number;
+  configureLauncher(): Promise<void>;
+  detect(): Promise<{runningSince?: number}>;
+  restart(startedAt: number): Promise<unknown>;
+}) {
+  await deps.configureLauncher();
+  const {runningSince} = await deps.detect();
+  if (runningSince !== undefined && runningSince < deps.bridgeStartedAt) {
+    await deps.restart(runningSince);
+  }
+}

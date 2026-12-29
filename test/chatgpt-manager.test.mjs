@@ -210,3 +210,42 @@ test('Bridge readiness is checked before closing ChatGPT and success alone ackno
  await assert.rejects(restartOfficialClientForProfile({prepare,restart:async()=>{throw Error('not started')},acknowledge:async()=>{order.push('ack')}}),/not started/);assert.deepEqual(order,['ready']);
  let started=false;await prepareOfficialClientConnection({getProfile:async()=>({activeProfile:'original'}),startBridge:async()=>{started=true;return{state:'error',message:''}}});assert.equal(started,false);
 });
+
+test('startup configures the launcher before restarting only a pre-existing official desktop', async () => {
+  const {configureDesktopOnStartup} = await import('../dist-electron/official-client-flow.js');
+  for (const runningSince of [undefined, 900, 1100]) {
+    const events = [];
+    await configureDesktopOnStartup({
+      bridgeStartedAt: 1000,
+      configureLauncher: async () => {events.push('configure');},
+      detect: async () => ({runningSince}),
+      restart: async start => {events.push(start);},
+    });
+    assert.deepEqual(events, runningSince === 900 ? ['configure', 900] : ['configure']);
+  }
+});
+
+test('official account stays on original profile and signed-out Bridge restores original', async () => {
+  const {restoreSignedOutProfile} = await import('../dist-electron/official-client-flow.js');
+  for (const activeProfile of ['original', 'bridge']) {
+    for (const signedIn of [true, false]) {
+      const restoreOriginal = test.mock.fn();
+      await restoreSignedOutProfile({
+        getProfile: async () => ({activeProfile}),
+        hasSession: async () => signedIn,
+        restoreOriginal,
+      });
+      assert.equal(restoreOriginal.mock.callCount(), Number(!signedIn && activeProfile === 'bridge'));
+    }
+  }
+});
+
+test('startup restart cancels when the verified desktop has been replaced', async () => {
+  const execute = test.mock.fn(async () => ({
+    stdout: JSON.stringify({runningPackage: 'OpenAI.Codex_26.1007.2314.0_x64__2p2nqsd0c76g0', runningSince: 1100}),
+    stderr: '',
+  }));
+  const manager = new ChatGptManager(undefined, {execute});
+  await assert.rejects(manager.restart(900), /取消重复重启/);
+  assert.equal(execute.mock.callCount(), 1);
+});
