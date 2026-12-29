@@ -1,9 +1,8 @@
 import {mkdir, mkdtemp, open, readdir, realpath, rename, stat, unlink} from "node:fs/promises";
-import {basename, dirname, extname, join, relative, resolve, sep} from "node:path";
+import {basename, dirname, join, relative, resolve, sep} from "node:path";
 
 const chunkSize = 512 * 1024;
 const maximum = 100 * 1024 * 1024;
-const formats = /^\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf|odt|ods|odp|png|jpe?g|webp|gif|heic|bmp|mp3|wav|m4a|aac|ogg|flac|mp4|mov|m4v|webm|avi|mkv|zip)$/i;
 const safeName = (name: string) => name.length > 0 && name.length <= 160 &&
   !/^[. ]|[. ]$|[<>:"/\\|?*\x00-\x1f]|^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name);
 
@@ -25,7 +24,7 @@ const uploads = new Map<string, Upload>();
 const writing = new Set<string>();
 
 async function upload(root: string, cmd: Extract<FileCommand, {kind:"upload"}>) {
-  if (!safeName(cmd.name) || !formats.test(extname(cmd.name))) throw Error("不支持此文件名或格式。");
+  if (!safeName(cmd.name)) throw Error("此文件名不符合目标电脑的命名规则。");
   const bytes = Buffer.from(cmd.data, "base64");
   if (cmd.size > maximum || bytes.length !== Math.min(chunkSize, cmd.size - cmd.offset) || !bytes.length)
     throw Error("附件分片大小无效。");
@@ -78,10 +77,9 @@ export async function fileCommand(root: string, command: FileCommand) {
     const folder = await checkedPath(root, command.folder);
     const entries = await readdir(folder, {withFileTypes: true});
     const visible = entries.filter(item => safeName(item.name) &&
-      (item.isDirectory() || (item.isFile() && formats.test(extname(item.name)))));
+      (item.isDirectory() || item.isFile()));
     return visible.slice(0, 500).map(item => ({name: item.name, directory: item.isDirectory()}));
   }
-  if (!formats.test(extname(command.path))) throw Error("不支持此文件格式。");
   const path = await checkedPath(root, command.path);
   const handle = await open(path, "r");
   try {
@@ -96,7 +94,7 @@ export async function fileCommand(root: string, command: FileCommand) {
 }
 
 export async function attachmentInput(root: string, path: string) {
-  if (!/^Bridge Files\/upload-[a-zA-Z0-9]{6}\/[^/]+$/.test(path) || !formats.test(extname(path)))
+  if (!/^Bridge Files\/upload-[a-zA-Z0-9]{6}\/[^/]+$/.test(path))
     throw Error("附件路径无效。");
   const file = await checkedPath(root, path);
   const info = await stat(file);
@@ -106,5 +104,5 @@ export async function attachmentInput(root: string, path: string) {
 
 export function projectReference(root: string, path: string) {
   const local = relative(root, resolve(root, path)).split(sep).join("/");
-  return local.split("/").every(safeName) && formats.test(extname(local)) ? local : undefined;
+  return local.split("/").every(safeName) ? local : undefined;
 }

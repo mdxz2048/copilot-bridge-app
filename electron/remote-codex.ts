@@ -9,10 +9,18 @@ import {z} from "zod";
 const execute = promisify(execFile);
 const runtimeSchema = z.object({url: z.string().regex(/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/),
   token: z.base64(), profile: z.string().min(1), pid: z.number().positive()});
-const turnSchema = z.object({id: z.string(), status: z.string(),
-  items: z.array(z.object({id: z.string(), type: z.string(), text: z.string().optional(),
-    content: z.array(z.object({type: z.string(), text: z.string().optional(), path: z.string().optional(), url: z.string().optional()})).optional()})),
+const messagePart = z.object({
+  type: z.string(), text: z.string().nullish(), path: z.string().nullish(), url: z.string().nullish(),
 });
+const turnItem = z.preprocess(value => {
+  if (typeof value !== "object" || value === null || !("type" in value)) return value;
+  // Tool and reasoning records have their own content schemas and aren't rendered here.
+  if (value.type === "userMessage" || value.type === "agentMessage") return value;
+  return {type: value.type, id: "id" in value ? value.id : undefined};
+}, z.object({
+  id: z.string(), type: z.string(), text: z.string().nullish(), content: z.array(messagePart).nullish(),
+}));
+const turnSchema = z.object({id: z.string(), status: z.string(), items: z.array(turnItem)});
 const threadSchema = z.object({
   id: z.uuid(), cwd: z.string(), name: z.string().nullish(), preview: z.string().optional(),
   projectId: z.string().nullish(),
@@ -299,7 +307,7 @@ export class RemoteCodex {
               return path ? [path] : [];
             });
             const image = item.content?.find(part => part.type === "image" && part.url && part.url.length <= 480000
-              && /^data:image\/(jpeg|png|webp);base64,/.test(part.url))?.url;
+              && /^data:image\/(jpeg|png|webp);base64,/.test(part.url))?.url ?? undefined;
             const label = text || (files.length || image ? "" : "附件请在电脑上查看");
             if (item.content?.length) messages.set(item.id, {id: item.id, role: "user", text: label.slice(0, 16_000), files, image});
           } else if (item.type === "agentMessage" && item.text) {

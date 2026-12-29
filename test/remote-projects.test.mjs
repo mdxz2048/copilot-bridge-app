@@ -400,3 +400,34 @@ test('remote attachments round-trip in chunks within the selected project', asyn
     await assert.rejects(fileCommand(root, {kind:'download', path:invalid, offset:0, stamp:0}));
   }
 });
+
+test('remote transcript ignores tool records with string content', async () => {
+  const path = await realpath(tmpdir());
+  const codex = new RemoteCodex('');
+  codex.runtime = {profile: path};
+  const id = randomUUID();
+  const items = [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Read the file'}]},
+    {id: 't', type: 'mcpToolCall', content: ['tool output']},
+    {id: 'a', type: 'agentMessage', text: 'Done'},
+  ];
+  codex.rpc = async method => method === 'thread/read'
+    ? {thread: {id, cwd: path}}
+    : {data: [{id: 'turn', status: 'completed', items}]};
+  const conversation = await codex.perform({path, profile: path}, {kind: 'read', threadId: id}, () => true);
+  assert.deepEqual(conversation.messages.map(item => item.text), ['Read the file', 'Done']);
+});
+
+test('remote transfers accept files with arbitrary or missing extensions', async t => {
+  const {attachmentInput, fileCommand, projectReference} = await import('../dist-electron/remote-files.js');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'remote-file-types-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  for (const name of ['Makefile', 'layout.typ']) {
+    const upload = await fileCommand(root, {kind: 'upload', uploadId: randomUUID(), name, size: 1, offset: 0, data: 'AQ=='});
+    assert.equal(projectReference(root, upload.path), upload.path);
+    assert.deepEqual(await attachmentInput(root, upload.path), []);
+    const folder = upload.path.split('/').slice(0, -1).join('/');
+    assert.deepEqual(await fileCommand(root, {kind: 'files', folder}), [{name, directory: false}]);
+    assert.equal((await fileCommand(root, {kind: 'download', path: upload.path, offset: 0, stamp: 0})).data, 'AQ==');
+  }
+});
