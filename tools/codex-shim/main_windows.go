@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -94,21 +95,42 @@ func findCodex() (string, error) {
 	local := filepath.Join(os.Getenv("LOCALAPPDATA"), "OpenAI", "Codex", "bin")
 	matches, _ := filepath.Glob(filepath.Join(local, "*", "codex.exe"))
 	store, _ := filepath.Glob(filepath.Join(os.Getenv("ProgramFiles"), "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe"))
-	matches = append(append(matches, filepath.Join(local, "codex.exe")), store...)
-	var latest time.Time
-	var path string
-	for _, candidate := range matches {
-		if !filepath.IsAbs(candidate) || strings.EqualFold(candidate, self) {
-			continue
+	// A Store package may be visible to os.Stat but denied by CreateProcess.
+	// Prefer the per-user Codex installation, then the Store and bundled CLI.
+	// Only probe version before forwarding; never replay desktop input.
+	matches = append(matches, filepath.Join(local, "codex.exe"))
+	bundled := []string{}
+	for _, name := range []string{"ChatGPT", "ChatGPT-Bailian", "ChatGPT-Independent"} {
+		files, _ := filepath.Glob(filepath.Join(os.Getenv("LOCALAPPDATA"), "OpenAI", name, "app-*", "resources", "codex.exe"))
+		bundled = append(bundled, files...)
+	}
+	for _, group := range [][]string{matches, store, bundled} {
+		type candidate struct {
+			path     string
+			modified time.Time
 		}
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.ModTime().After(latest) {
-			path, latest = candidate, info.ModTime()
+		var candidates []candidate
+		for _, path := range group {
+			if !filepath.IsAbs(path) || strings.EqualFold(path, self) {
+				continue
+			}
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+				candidates = append(candidates, candidate{path, info.ModTime()})
+			}
+		}
+		sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].modified.After(candidates[j].modified) })
+		for _, c := range candidates {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			cmd := exec.CommandContext(ctx, c.path, "--version")
+			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+			output, err := cmd.Output()
+			cancel()
+			if err == nil && bytes.Contains(output, []byte("codex-cli")) {
+				return c.path, nil
+			}
 		}
 	}
-	if path == "" {
-		return "", errors.New("Codex desktop binary was not found")
-	}
-	return path, nil
+	return "", errors.New("no runnable Codex desktop binary was found")
 }
 
 func isPersistentAppServer(args []string) bool {
