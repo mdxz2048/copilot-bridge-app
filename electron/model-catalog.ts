@@ -15,14 +15,18 @@ export type CatalogSourceModel = {
   supportsReasoningEffort: boolean;
 };
 
-function available(model: CatalogSourceModel) {
-  return !model.id.startsWith("bailian/") && (!model.availability || model.availability === "READY");
+export function available(model: Pick<CatalogSourceModel, "id" | "availability">) {
+  // Legacy cached Bailian entries have no readiness proof. Honor live Cloud grants.
+  return typeof model.id === "string" && model.id.trim().length > 0
+    && model.id !== "bailian/deepseek-v4.1-flash-1017"
+    && (model.availability === "READY" || (!model.availability && !model.id.startsWith("bailian/")));
 }
 
 /** Prefer official DeepSeek on activation, including when reading a stale catalog. */
-export function cloudActivationModel(models: CatalogSourceModel[]): string | null {
+export function cloudActivationModel(models: CatalogSourceModel[], preferred?: string | null): string | null {
   const ready = models.filter(available);
-  return ready.find(model => model.id === "deepseek/deepseek-flash")?.id
+  return ready.find(model => model.id === preferred)?.id
+    ?? ready.find(model => model.id === "deepseek/deepseek-flash")?.id
     ?? ready[0]?.id ?? null;
 }
 
@@ -104,6 +108,7 @@ export async function syncModelCatalog(path: string, models: CatalogSourceModel[
   const catalog = buildModelCatalog(models);
   const text = JSON.stringify(catalog, null, 2);
   const hash = catalogHash(catalog);
+  if (!catalog.models.length) return { changed: false, hash, count: 0 };
   let current = "";
   try { current = await readFile(path, "utf8"); } catch { current = ""; }
   if (current !== text) await atomicWrite(path, text);
@@ -111,5 +116,5 @@ export async function syncModelCatalog(path: string, models: CatalogSourceModel[
 }
 
 export function catalogModelIds(path: string): Promise<string[]> {
-  return readFile(path, "utf8").then(text => (JSON.parse(text) as ModelCatalog).models.map(model => model.slug)).catch(() => []);
+  return readFile(path, "utf8").then(text => (JSON.parse(text) as ModelCatalog).models.map(model => model.slug).filter(id => typeof id === "string" && id.trim().length > 0)).catch(() => []);
 }

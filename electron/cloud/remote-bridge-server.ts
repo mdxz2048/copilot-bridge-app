@@ -1,3 +1,4 @@
+import { available } from "../model-catalog.js";
 import { ZodError } from "zod";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -334,7 +335,7 @@ export class RemoteBridgeServer {
     let selectedModel=String((raw as Record<string, unknown>).model ?? "");
     let catalogModel=undefined as (typeof models.data)[number]|undefined;
     if(hasCloudCatalog){
-      const ready=(model:(typeof models.data)[number])=>!model.availability||model.availability==="READY";
+      const ready = available;
       const requested=models.data.find(model=>model.id===selectedModel);
       const configuredModel=await this.gatewayOptions?.getModel?.();
       const configured=configuredModel?models.data.find(model=>model.id===configuredModel):undefined;
@@ -342,7 +343,7 @@ export class RemoteBridgeServer {
       // only a fallback for older conversations and pre-catalog clients.
       if(requested)catalogModel=requested;
       else if(/^(bailian|openai|deepseek)\//.test(selectedModel))throw new CloudError("MODEL_NOT_ALLOWED","当前模型未授权或已停用，请在模型列表中选择其他模型。",{httpStatus:403});
-      else catalogModel=configured??models.data.find(ready);
+      else catalogModel=configured && ready(configured) ? configured : models.data.find(ready) ?? configured;
       if(!catalogModel)throw new CloudError("MODEL_NOT_ALLOWED","当前模型已停用或权限已调整，请选择其他模型并新建会话。",{httpStatus:403});
       selectedModel=catalogModel.id;
     }

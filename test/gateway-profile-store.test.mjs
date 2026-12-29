@@ -409,3 +409,24 @@ test("switching from Original to Cloud writes official DeepSeek as the official 
     assert.equal(parse(await readFile(file, "utf8")).model, preferred);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("startup repairs mismatched model and restores original on empty, missing or damaged catalogs",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"bridge-repair-"));
+  try {
+    const file=join(dir,"config.toml"),catalog=join(dir,"catalog.json");
+    const store=new GatewayProfileStore(dir,join(dir,"switch.json"),"node",[],undefined,catalog);
+    await writeFile(file,'model = "official"\n[features]\nkeep = true\n');
+    for(const broken of ['{"models":[]}',null,'{bad']){
+      await writeFile(catalog,JSON.stringify({models:[{slug:"authorized"}]}));
+      await store.activate("bridge","stale");
+      await store.repairCatalog();
+      assert.equal(parse(await readFile(file,"utf8")).model,"authorized");
+      if(broken)await writeFile(catalog,broken);else await rm(catalog);
+      assert.equal((await store.repairCatalog()).activeProfile,"original");
+      const config=parse(await readFile(file,"utf8"));
+      assert.equal(config.model,"official");
+      assert.equal(config.model_catalog_json,undefined);
+      assert.equal(config.features.keep,true);
+    }
+  }finally{await rm(dir,{recursive:true,force:true});}
+});

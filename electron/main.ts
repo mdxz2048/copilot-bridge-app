@@ -536,6 +536,9 @@ app.whenReady().then(async () => {
       restoreOriginal: () => profileStore.activate("original"),
     }).catch(() => logDiagnostic("Could not verify signed-out desktop profile"));
   }
+  if (!legacyRestoreFailed) {
+    await profileStore.repairCatalog().catch(error => logDiagnostic("Catalog repair failed: " + error.name));
+  }
   currentSettings = settings;
   await prepareBridgeEnvironment().catch(error=>logDiagnostic(`Local gateway initialization failed: ${error instanceof Error?error.name:'UnknownError'}`));
   applyTheme(settings.theme);
@@ -611,7 +614,12 @@ ipcMain.handle('update:status', () => updater.status);
       await prepareBridgeEnvironment();
       const models = await remoteBridge.models();
       await syncModelCatalog(modelCatalogPath, models);
-      selectedModel = cloudActivationModel(models);
+      selectedModel = cloudActivationModel(models, current.backendModel);
+      if (!selectedModel) {
+        if ((await profileStore.getStatus()).activeProfile === "bridge")
+          broadcast("profile:status", await profileStore.activate("original"));
+        throw new Error("当前没有可用的 Cloud 模型，已保留原账号连接。");
+      }
       if (selectedModel !== current.backendModel) {
         currentSettings = { ...current, backendModel: selectedModel };
         await settingsStore.write(currentSettings);
@@ -831,9 +839,13 @@ ipcMain.handle('update:status', () => updater.status);
     void bridgeManager.models().then(async models=>{
       if(bridgeManager.getStatus().state==="ready")broadcast("bridge:models",models);
       const synced=await syncModelCatalog(modelCatalogPath,models);
-      const ready=models.filter(model=>!model.availability||model.availability==="READY");
       const current=await settingsStore.read();
-      const selected=current.backendModel&&ready.some(model=>model.id===current.backendModel)?current.backendModel:ready[0]?.id??null;
+      const selected=cloudActivationModel(models,current.backendModel);
+      if (!selected) {
+        if ((await profileStore.getStatus()).activeProfile === "bridge")
+          broadcast("profile:status",await profileStore.activate("original"));
+        return;
+      }
       const ensured=await profileStore.reconcile(selected);
       if(ensured.changed)broadcast("profile:status",ensured.status);
       if(synced.changed&&(await profileStore.getStatus()).activeProfile==="bridge"){
@@ -877,18 +889,9 @@ ipcMain.handle('update:status', () => updater.status);
     createWindow();
   }
   void profileStore.getStatus().then(async (status) => {
-    let selectedModel: string | null = null;
-    if (status.activeProfile === "bridge") {
-      try {
-        const models = await bridgeManager.models();
-        await syncModelCatalog(modelCatalogPath, models);
-        const ready = models.filter(model => !model.availability || model.availability === "READY");
-        const current = await settingsStore.read();
-        selectedModel = current.backendModel && ready.some(model => model.id === current.backendModel) ? current.backendModel : ready[0]?.id ?? null;
-      } catch { /* Keep the previous model when the Cloud catalog is temporarily unavailable. */ }
-    }
-    const updated = !legacyRestoreFailed ? await profileStore.activate(status.activeProfile, selectedModel) : status;
-    broadcast("profile:status", updated);
+    // Startup repair already ran before launcher setup. The regular poll refreshes
+    // live grants once the gateway is ready, without racing a manual switch.
+    broadcast("profile:status", status);
   }).catch(error => logDiagnostic(`Bridge profile refresh failed: ${error instanceof Error ? error.message : String(error)}`));
   if (settings.autoBridgeStart&&!legacyRestoreFailed) {
     void startBridge().catch(error=>logDiagnostic(`Bridge startup failed: ${error instanceof Error?error.name:"UnknownError"}`));

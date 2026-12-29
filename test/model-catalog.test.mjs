@@ -70,3 +70,21 @@ test("Cloud default uses official DeepSeek API and excludes retired models even 
   assert.equal(cloudActivationModel([other, { ...preferred, availability: "UNAVAILABLE" }, official]), official.id);
   assert.equal(cloudActivationModel([other, { ...preferred, availability: "SETUP_REQUIRED" }, official]), official.id);
 });
+
+test("a live Bailian grant survives a Sol outage and an empty refresh cannot invalidate Codex", async()=>{
+  const directory=await mkdtemp(join(tmpdir(),"bridge-sol-outage-"));
+  try {
+    const path=join(directory,"catalog.json");
+    const sol=ready("openai/gpt-6.2-sol",{availability:"UNAVAILABLE"});
+    const flash=ready("bailian/deepseek-v4.1-flash-1214");
+    assert.equal(cloudActivationModel([sol,flash],sol.id),flash.id);
+    assert.equal(cloudActivationModel([ready("other"),flash],flash.id),flash.id);
+    assert.equal((await syncModelCatalog(path,[sol])).count,0);
+    await assert.rejects(readFile(path),{code:"ENOENT"});
+    assert.equal((await syncModelCatalog(path,[sol,flash])).count,1);
+    const previous=await readFile(path,"utf8");
+    assert.equal(JSON.parse(previous).models[0].slug,flash.id);
+    assert.equal((await syncModelCatalog(path,[])).changed,false);
+    assert.equal(await readFile(path,"utf8"),previous);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});

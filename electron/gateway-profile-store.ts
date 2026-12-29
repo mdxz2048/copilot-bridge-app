@@ -187,6 +187,17 @@ export class GatewayProfileStore {
     return { text: applied, changed: true };
   }
 
+  // Run before the desktop launcher can restart Codex with a broken 0.3.50 catalog.
+  repairCatalog(): Promise<ProfileStatus> {
+    return this.serialize(async () => {
+      const status = await this.getStatus();
+      if (status.activeProfile === "original") return this.performActivate("original");
+      if (!this.catalogPath) return status;
+      const ids = await catalogModelIds(this.catalogPath);
+      return ids.length ? this.performActivate("bridge", ids[0]) : this.performActivate("original");
+    });
+  }
+
   acknowledgeRestart(): Promise<ProfileStatus> {
     return this.serialize(() => this.performAcknowledgeRestart());
   }
