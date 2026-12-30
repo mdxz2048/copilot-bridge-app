@@ -45,6 +45,10 @@ jobs:
           CGO_ENABLED: '0'
         run: go test -tags ts_omit_logtail -count=1 .
 
+      - name: Test the Codex shim
+        working-directory: tools/codex-shim
+        run: go test -count=1 .
+
       - name: Test multi-node IPv4 retry plan
         run: node scripts/build-network.mjs test -run TestBridgeRetry tailscale.com/net/netcheck
 

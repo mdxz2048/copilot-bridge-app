@@ -167,7 +167,21 @@ func serverArgs(args []string, url string, hash [32]byte) []string {
 	return append(out, "--listen", url, "--ws-auth", "capability-token", "--ws-token-sha256", hex.EncodeToString(hash[:]))
 }
 
+// Codex runs as an MSIX package, and its children write AppData through the
+// package redirection layer, where renaming a freshly created temporary file
+// can fail with EXDEV. Keep the record in the user profile instead: the
+// packaged shim and the unpackaged Bridge see the same directory there.
 func runtimeDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return legacyRuntimeDirectory()
+	}
+	return filepath.Join(home, ".copilot-bridge", "remote-runtime")
+}
+
+// Older shims published to LOCALAPPDATA. Keep reading that directory so a
+// runtime started by a previous version stays reachable until Codex restarts.
+func legacyRuntimeDirectory() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), "CopilotBridgeRemote")
 }
 
@@ -190,22 +204,27 @@ func protect(data []byte, encrypt bool) ([]byte, error) {
 	return bytes.Clone(unsafe.Slice(output.Data, output.Size)), nil
 }
 
-func reportRuntime() error {
-	paths, _ := filepath.Glob(filepath.Join(runtimeDirectory(), "*.runtime"))
-	var candidates []struct {
-		path string
-		time time.Time
-	}
-	for _, path := range paths {
-		if info, err := os.Stat(path); err == nil && info.Size() < 16_384 {
-			candidates = append(candidates, struct {
-				path string
-				time time.Time
-			}{path, info.ModTime()})
+type runtimeCandidate struct {
+	path string
+	time time.Time
+}
+
+func runtimeCandidates() []runtimeCandidate {
+	var candidates []runtimeCandidate
+	for _, dir := range []string{runtimeDirectory(), legacyRuntimeDirectory()} {
+		paths, _ := filepath.Glob(filepath.Join(dir, "*.runtime"))
+		for _, path := range paths {
+			if info, err := os.Stat(path); err == nil && info.Size() < 16_384 {
+				candidates = append(candidates, runtimeCandidate{path, info.ModTime()})
+			}
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].time.After(candidates[j].time) })
-	for _, candidate := range candidates {
+	return candidates
+}
+
+func reportRuntime() error {
+	for _, candidate := range runtimeCandidates() {
 		content, err := os.ReadFile(candidate.path)
 		if err != nil {
 			continue
@@ -247,19 +266,15 @@ func publish(url string, token []byte, pid int) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%d.runtime", os.Getpid()))
-	temp, err := os.CreateTemp(dir, "runtime-")
-	if err != nil {
+	// Write the final name in place: creating a temporary file and renaming it
+	// fails inside the redirected AppData directory. The reader decrypts and
+	// parses the record before it trusts the process id, so a record that was
+	// only partially written is ignored.
+	if err := os.WriteFile(path, sealed, 0600); err != nil {
+		_ = os.Remove(path)
 		return "", err
 	}
-	defer os.Remove(temp.Name())
-	_, writeErr := temp.Write(sealed)
-	if closeErr := temp.Close(); closeErr != nil {
-		return "", closeErr
-	}
-	if writeErr != nil {
-		return "", writeErr
-	}
-	return path, os.Rename(temp.Name(), path)
+	return path, nil
 }
 
 func serve(binary string, args []string) (bool, error) {
@@ -303,7 +318,7 @@ func serve(binary string, args []string) (bool, error) {
 	if path, err := publish(url, token, cmd.Process.Pid); err == nil {
 		defer os.Remove(path)
 	} else {
-		fmt.Fprintln(os.Stderr, "Copilot Bridge could not publish the Codex runtime")
+		fmt.Fprintln(os.Stderr, "Copilot Bridge could not publish the Codex runtime:", err)
 	}
 	copyDone := make(chan struct{}, 2)
 	go func() {
