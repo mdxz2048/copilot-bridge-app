@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from "react";
 import {QRCodeSVG} from "qrcode.react";
 import type {RemoteConnectionStatus} from "../bridge-api";
+import {IosBetaPanel} from "./IosBetaPanel";
 import {Modal} from "./Modal";
 
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
@@ -74,6 +75,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
   const hasAccess = status?.projects.some(project => project.enabled);
   const choosingProjects = status?.ready && !status.preview && status.projects.length > 0 && !hasAccess;
   return <Modal onClose={onClose} title="远程连接" className="remote-modal">
+    {api.iosBeta && <IosBetaPanel />}
     {loadIssue && <p role="alert" className="remote-error">{loadIssue}</p>}
     {issue && <p role="alert" className="remote-error">{issue}</p>}
     {status?.error && <p role="alert" className="remote-error">{status.error}</p>}

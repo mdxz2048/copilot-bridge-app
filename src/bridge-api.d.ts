@@ -397,6 +397,11 @@ declare global {
       launchChatGpt(): Promise<void>;
       restartChatGpt(): Promise<ProfileStatus>;
       getDiagnostics(): Promise<Diagnostics>;
+      iosBeta?: {
+        nearby(): Promise<string[]>;
+        status(): Promise<IosBetaStatus>;
+        perform(input:{kind:string; id?:string; node?:string}): Promise<IosBetaStatus>;
+      };
       remoteStatus(): Promise<RemoteConnectionStatus>;
       openRemoteConnection(renew?: boolean): Promise<void>;
       setRemoteProjectEnabled(id: string, enabled: boolean): Promise<void>;
@@ -408,3 +413,9 @@ declare global {
 }
 
 export {};
+
+export interface IosBetaStatus {
+  busy:boolean;
+  message:string;
+  phones:Array<{id:string;model:string;suffix:string;os:string;paired:boolean;auto:boolean;version?:string;expiresAt?:string}>;
+}

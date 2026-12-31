@@ -29,3 +29,7 @@ dist-ssr
 *.sw?
 
 release-local-preview/
+
+resources/ios-tools/*.exe
+resources/ios-tools/LICENSE
+resources/ios-tools/THIRD-PARTY-LICENSES.txt
