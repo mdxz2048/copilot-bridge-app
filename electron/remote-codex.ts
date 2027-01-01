@@ -42,7 +42,20 @@ export type RemoteCommand =
   | {id: string; kind: "send"; projectId: string; threadId?: string; text: string; model?: string; effort?: string; image?: string; attachment?: string};
 export type RemoteOperation = RemoteCommand | {id: string; kind: "launch"};
 export type RemoteLaunchStatus = "available" | "starting" | "failed" | null;
-export type TurnNotification = {id: string; projectName: string; title: string; status: "completed" | "failed"};
+export type TurnNotification = {id: string; projectName: string; title: string; preview?: string; status: "completed" | "failed"};
+
+function summarizePreview(chunks?: Map<string, string>) {
+  if (!chunks?.size) return undefined;
+  const joined = [...chunks.values()].join("\n")
+    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, "[图片]")
+    .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
+    .replace(/[`#>*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!joined) return undefined;
+  return joined.length > 120 ? joined.slice(0, 119) + "…" : joined;
+}
 
 export async function resolveProject(path: string) {
   if (!isAbsolute(path)) throw Error("请选择本机项目目录。");
@@ -70,6 +83,7 @@ export class RemoteCodex {
   private readonly mutating = new Set<string>();
   private readonly recent = new Map<string, {title: string; projectId: string}>();
   private readonly threadMeta = new Map<string, {projectName: string; title: string}>();
+  private readonly pwaTurns = new Set<string>();
   onTurnFinished?: (event: TurnNotification) => void;
 
   constructor(privateShimPath: string) {
@@ -152,6 +166,7 @@ export class RemoteCodex {
     this.mutating.clear();
     this.recent.clear();
     this.threadMeta.clear();
+    this.pwaTurns.clear();
   }
 
   private rpc(method: string, params: object) {
@@ -198,15 +213,26 @@ export class RemoteCodex {
         turn.chunks.set(params.itemId, ((turn.chunks.get(params.itemId) ?? "") + params.delta).slice(0, 16_000));
       }
     }
+    if (message.method === "item/completed" && params.item?.type === "agentMessage"
+      && typeof params.item?.id === "string" && typeof params.item?.text === "string") {
+      const turn = this.active.get(params.threadId);
+      if (turn && (!params.turnId || turn.turnId === params.turnId)) {
+        turn.chunks.set(params.item.id, params.item.text.slice(0, 16_000));
+      }
+    }
     if (message.method === "turn/completed" && typeof params.turn?.id === "string") {
-      if (this.active.get(params.threadId)?.turnId === params.turn.id) this.active.delete(params.threadId);
+      const turn = this.active.get(params.threadId);
+      const chunks = turn && turn.turnId === params.turn.id ? turn.chunks : undefined;
+      if (turn && turn.turnId === params.turn.id) this.active.delete(params.threadId);
+      const fromPwa = this.pwaTurns.delete(params.threadId);
       const turnStatus = typeof params.turn?.status === "string" ? params.turn.status : "completed";
-      if (turnStatus !== "interrupted") {
+      if (fromPwa && turnStatus !== "interrupted") {
         const meta = this.threadMeta.get(params.threadId);
         this.onTurnFinished?.({
           id: params.turn.id.slice(0, 120),
           projectName: (meta?.projectName || "项目").slice(0, 120),
           title: (meta?.title || "会话").slice(0, 160),
+          preview: summarizePreview(chunks),
           status: turnStatus === "failed" ? "failed" : "completed",
         });
       }
@@ -357,10 +383,6 @@ export class RemoteCodex {
         : latest?.status === "failed" ? "本轮执行失败，请在电脑上查看详情。" : undefined;
       const running = Boolean(live || thread.status?.type === "active" || latest?.status === "inProgress");
       this.threadMeta.set(thread.id, {projectName: project.name, title: this.summary(thread).title});
-      if (running && !this.watched.has(thread.id)) {
-        this.watch(thread.id);
-        void this.rpc("thread/resume", {threadId: thread.id, excludeTurns: true}).catch(() => {});
-      }
       return {messages: lines, running,
         updatedAt: thread.updatedAt, status};
     }
@@ -405,12 +427,18 @@ export class RemoteCodex {
         this.watch(id);
       }
       if (!allowed()) throw Error("远程连接已暂停。");
-      await this.rpc("turn/start", {threadId: id, clientUserMessageId: command.id,
-        model: command.model, effort: command.effort,
-        input: [{type: "text", text, text_elements: []}, ...attachments,
-          ...(command.image ? [{type: "image", url: command.image}] : [])]});
-      this.recent.set(id, {title, projectId: project.id});
       this.threadMeta.set(id, {projectName: project.name, title});
+      this.pwaTurns.add(id);
+      try {
+        await this.rpc("turn/start", {threadId: id, clientUserMessageId: command.id,
+          model: command.model, effort: command.effort,
+          input: [{type: "text", text, text_elements: []}, ...attachments,
+            ...(command.image ? [{type: "image", url: command.image}] : [])]});
+      } catch (error) {
+        this.pwaTurns.delete(id);
+        throw error;
+      }
+      this.recent.set(id, {title, projectId: project.id});
       return {id, title};
     } finally {
       this.mutating.delete(key);
