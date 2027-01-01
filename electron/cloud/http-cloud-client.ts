@@ -426,32 +426,6 @@ export class HttpCloudClient implements CloudClient {
     );
   }
 
-  iosLogs(events:unknown[]) {
-    return this.authenticatedJson("/api/v1/ios/logs",z.object({ok:z.literal(true)}),
-      {method:"POST",body:JSON.stringify({events})},true);
-  }
-
-  iosLookup(deviceHash:string) {
-    return this.authenticatedJson("/api/v1/ios/lookup", z.object({id:z.uuid().nullable()}),
-      {method:"POST",body:JSON.stringify({deviceHash})}, true);
-  }
-
-  iosApply(udid:string) {
-    return this.authenticatedJson("/api/v1/ios/apply", z.object({id:z.uuid()}),
-      {method:"POST",body:JSON.stringify({udid})}, true);
-  }
-
-  iosRelease(id:string, download:boolean) {
-    return this.authenticatedJson("/api/v1/ios/release", z.object({
-      state:z.enum(["pending","signing","ready","revoked"]),
-      release:z.object({
-        team:z.string().regex(/^[A-Z0-9]{10}$/), bundle:z.string().regex(/^com\.copilotbridge\.remote(?:\.[A-Za-z0-9-]+)?$/),
-        version:z.string(), build:z.int().positive(), sha256:z.string().regex(/^[a-f0-9]{64}$/),
-        expiresAt:z.iso.datetime(), ipa:z.string().max(24*1024*1024).optional()
-      }).optional()
-    }), {method:"POST",body:JSON.stringify({id,download})}, true);
-  }
-
   async listDevicesV2(): Promise<DeviceV2[]> {
     const response = await this.authenticatedJson(
       "/api/v1/me/devices",

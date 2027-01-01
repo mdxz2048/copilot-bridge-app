@@ -1,7 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {QRCodeSVG} from "qrcode.react";
 import type {RemoteConnectionStatus} from "../bridge-api";
-import {IosBetaPanel} from "./IosBetaPanel";
 import {Modal} from "./Modal";
 
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
@@ -12,6 +11,7 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
   const [busy, setBusy] = useState(false);
   const [editingProjects, setEditingProjects] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [issue, setIssue] = useState("");
   const [loadIssue, setLoadIssue] = useState("");
   const version = useRef(0);
@@ -75,7 +75,6 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
   const hasAccess = status?.projects.some(project => project.enabled);
   const choosingProjects = status?.ready && !status.preview && status.projects.length > 0 && !hasAccess;
   return <Modal onClose={onClose} title="远程连接" className="remote-modal">
-    {api.iosBeta && <IosBetaPanel />}
     {loadIssue && <p role="alert" className="remote-error">{loadIssue}</p>}
     {issue && <p role="alert" className="remote-error">{issue}</p>}
     {status?.error && <p role="alert" className="remote-error">{status.error}</p>}
@@ -102,10 +101,17 @@ export function RemoteConnectionModal({onClose}: {onClose: () => void}) {
             onClick={prepare}>重试连接</button>}
         </div> : status.pair ? <div className="remote-qr">
           <QRCodeSVG value={status.pair.url} size={168} marginSize={4} title="手机配对二维码" />
-          <strong>用手机相机扫码</strong>
+          <strong>用手机相机扫码连接</strong>
           <small>扫码后在这台电脑上确认 · {date(status.pair.expiresAt)} 前有效</small>
+          <small>iPhone 可在 Safari 打开后点「分享 → 添加到主屏幕」，当作 App 使用。</small>
+          <button type="button" className="remote-secondary" onClick={() => {
+            void navigator.clipboard.writeText(status.pair!.url).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2000);
+            }).catch(() => {});
+          }}>{copied ? "已复制配对链接" : "复制配对链接"}</button>
         </div> : <div className="remote-row">
-          <small>{status.sessions.length ? "手机已授权，可直接打开原网页。" : "生成二维码后，用手机相机扫码。"}</small>
+          <small>{status.sessions.length ? "手机已授权，可直接打开原网页或桌面 Bridge 图标。" : "生成二维码后，用手机相机扫码。"}</small>
           <button className="remote-secondary" disabled={busy} onClick={() => void act(() => api.openRemoteConnection(true))}>
             {status.sessions.length ? "添加手机" : "重新生成二维码"}
           </button>

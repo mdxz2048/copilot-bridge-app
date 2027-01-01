@@ -27,7 +27,6 @@ import { CloudFoundation } from "./cloud/cloud-foundation.js";
 import { SavedLogins } from "./cloud/saved-logins.js";
 import {SupportMail} from './cloud/support-mail.js';
 import { createFocusRefresh } from "./cloud/focus-refresh.js";
-import { IosBeta } from "./ios-beta.js";
 import { HttpCloudClient } from "./cloud/http-cloud-client.js";
 import { DirectBridge } from "./cloud/direct-transport.js";
 import {
@@ -587,14 +586,6 @@ app.whenReady().then(async () => {
     remoteConnection.start();
   }
   app.once("before-quit", () => remoteConnection.close());
-  if (process.platform === "win32") {
-    const tools = app.isPackaged ? join(process.resourcesPath,"ios-tools") : join(app.getAppPath(),"resources","ios-tools");
-    const beta = new IosBeta(cloudClient, tools, join(app.getPath("userData"),"ios-beta.json"),app.getVersion());
-    ipcMain.handle("ios:nearby", () => beta.nearby());
-    ipcMain.handle("ios:status", () => beta.status());
-    ipcMain.handle("ios:perform", (_event, input:unknown) => beta.perform(input));
-    app.once("before-quit", () => beta.close());
-  }
   ipcMain.handle("remote:status", () => remoteConnection.status());
   ipcMain.handle("remote:open", (_event, renew: unknown) => {
     return remoteConnection.openWeb(renew === true, restartOfficial);
