@@ -19,7 +19,7 @@ export function failureCode(error: unknown) {
   const e = error as { code?: unknown; message?: string; killed?: boolean };
   if (e?.killed) return "TIMEOUT";
   if (typeof e?.code === "number") return "EXIT_" + e.code;
-  if (typeof e?.code === "string" && /^[A-Z_]{2,48}$/.test(e.code)) return e.code;
+  if (typeof e?.code === "string" && /^(?:[A-Z_]{2,48}|EXIT_-?\d{1,12})$/.test(e.code)) return e.code;
   const text = e?.message ?? "";
   if (text.includes("校验")) return "CHECKSUM";
   if (text.includes("签名")) return "SIGNATURE";

@@ -1,7 +1,7 @@
 {
   "name": "copilot-bridge-app",
   "private": true,
-  "version": "0.3.54",
+  "version": "0.3.55",
   "description": "Desktop profile switcher for ChatGPT Desktop and GitHub Copilot Bridge.",
   "author": "Copilot Bridge",
   "license": "UNLICENSED",
@@ -70,7 +70,14 @@
       "node_modules/**"
     ],
     "extraResources": [
-      { "from": "resources/ios-tools", "to": "ios-tools" },
+      {
+        "from": "resources/ios-tools",
+        "to": "ios-tools",
+        "filter": [
+          "ios.exe",
+          "go-ios-LICENSE"
+        ]
+      },
       {
         "from": "tools/codex-shim/codex-shim.exe",
         "to": "codex-shim.exe"

@@ -431,6 +431,11 @@ export class HttpCloudClient implements CloudClient {
       {method:"POST",body:JSON.stringify({events})},true);
   }
 
+  iosLookup(deviceHash:string) {
+    return this.authenticatedJson("/api/v1/ios/lookup", z.object({id:z.uuid().nullable()}),
+      {method:"POST",body:JSON.stringify({deviceHash})}, true);
+  }
+
   iosApply(udid:string) {
     return this.authenticatedJson("/api/v1/ios/apply", z.object({id:z.uuid()}),
       {method:"POST",body:JSON.stringify({udid})}, true);

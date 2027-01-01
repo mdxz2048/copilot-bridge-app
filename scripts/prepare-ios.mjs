@@ -37,14 +37,7 @@ try {
     "939c6bcaafed183a92afb9f79cc11b1f935fa6389bfc94d3902e3f52c4dff3fe",
     "ios",
   );
-  const roam = await unpack(
-    "https://github.com/mh-mobile/RoamRun/releases/download/v0.15.0/roamrunctl-windows-x86_64.zip",
-    "86ea8cd6b7abf7bf087baa9bc7c8adece3b80547dd03a61dfbfe1cb393a6e05f",
-    "roam",
-  );
   await copyFile(join(ios, "ios.exe"), join(output, "ios.exe"));
-  for (const file of ["roamrunctl.exe", "LICENSE", "THIRD-PARTY-LICENSES.txt"])
-    await copyFile(join(roam, "roamrunctl-windows-x86_64", file), join(output, file));
 } finally {
   await rm(staging, { recursive: true, force: true });
 }
