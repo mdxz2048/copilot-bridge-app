@@ -3,7 +3,7 @@ import {readFile, rename, stat, writeFile} from "node:fs/promises";
 import {basename, join, normalize} from "node:path";
 import {z} from "zod";
 import type {HttpCloudClient} from "./cloud/http-cloud-client.js";
-import {RemoteCodex, resolveProject, type RemoteLaunchStatus, type RemoteOperation, type RemoteProject} from "./remote-codex.js";
+import {RemoteCodex, resolveProject, type RemoteLaunchStatus, type RemoteOperation, type RemoteProject, type TurnNotification} from "./remote-codex.js";
 import {WindowsUserEnvironment} from "./windows-user-environment.js";
 
 const projectSchema = z.object({id: z.uuid(), name: z.string(), path: z.string(), profile: z.string(),
@@ -90,6 +90,7 @@ export class RemoteConnection {
   private readonly shimSettings = new WindowsUserEnvironment("HKCU\\Software\\CopilotBridge\\Remote");
   private readonly loading: Promise<void>;
   private readonly sent = new Map<string, number>();
+  private pendingNotifications: TurnNotification[] = [];
   private settings: z.infer<typeof settingsSchema> = {};
   private requests: z.infer<typeof request>[] = [];
   private sessions: z.infer<typeof session>[] = [];
@@ -121,6 +122,11 @@ export class RemoteConnection {
   constructor(options: Options) {
     this.options = options;
     this.codex = new RemoteCodex(options.shim);
+    this.codex.onTurnFinished = event => {
+      if (!this.preferences.web) return;
+      this.pendingNotifications.push(event);
+      if (this.pendingNotifications.length > 10) this.pendingNotifications.shift();
+    };
     this.loading = readFile(options.file, "utf8").then(raw => {
       this.settings = settingsSchema.parse(JSON.parse(raw));
     }).catch(error => {
@@ -151,6 +157,7 @@ export class RemoteConnection {
     this.pair = null;
     this.webState = "idle";
     this.sent.clear();
+    this.pendingNotifications = [];
     this.launcherConfigured = false;
     this.launchUntil = 0;
     this.backgroundLaunch = false;
@@ -543,12 +550,20 @@ export class RemoteConnection {
     const connection = this.codex.connectionVersion;
     const projects = online ? this.available().map(({id, name}) => ({id, name})) : [];
     const publishedAt = Date.now();
-    const response = await this.options.cloud.remoteWorkspace("poll", pollSchema, {
-      online, files: true, composer: true, ready: this.codex.ready, includeAccounts: panel,
-      stage: this.connectionStage(),
-      launch: online && this.launcherConfigured ? this.launchStatus() ?? "available" : null,
-      projects,
-    });
+    const notifications = online && this.pendingNotifications.length ? this.pendingNotifications.splice(0, 10) : undefined;
+    let response;
+    try {
+      response = await this.options.cloud.remoteWorkspace("poll", pollSchema, {
+        online, files: true, composer: true, ready: this.codex.ready, includeAccounts: panel,
+        stage: this.connectionStage(),
+        launch: online && this.launcherConfigured ? this.launchStatus() ?? "available" : null,
+        projects,
+        ...(notifications ? {notifications} : {}),
+      });
+    } catch (error) {
+      if (notifications?.length) this.pendingNotifications = [...notifications, ...this.pendingNotifications].slice(0, 10);
+      throw error;
+    }
     if (generation !== this.generation || this.options.cloud.getCachedUserId() !== user) return;
     this.publishedProjects = new Set(projects.map(project => project.id));
     this.publishedConnection = connection;
